@@ -1,4 +1,4 @@
-[ '../lib', 'lib' ].each { |d| $:.unshift(d) if File::directory?(d) }
+[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
 require 'minitest/autorun'
 require 'libbin'
 warn_level = $VERBOSE

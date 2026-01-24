@@ -1,4 +1,4 @@
-[ '../lib', 'lib' ].each { |d| $:.unshift(d) if File::directory?(d) }
+[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
 require 'minitest/autorun'
 require 'libbin'
 require 'stringio'
@@ -777,6 +777,8 @@ class LibBinTest < Minitest::Test
         assert_equal(:EIGHT, e.short2)
         assert_equal([:ONE, :TWO], e.def)
         assert_equal([:ONE, :TWO, :THREE, :FOUR, :FIVE, :SIX, :SEVEN, :EIGHT], e.byte)
+        assert_equal(:ONE, e.short_big)
+        assert_equal(:ONE, e.short_little)
         str = new_stringio
         enums.dump(e, str, big)
         f.rewind
@@ -799,6 +801,8 @@ class LibBinTest < Minitest::Test
       enum :short2, {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}, size: 16
       enum :def, {ONE: 1, TWO: 2}, length: 2
       enum :byte, {ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8 }, size: 8, length: 8
+      enum :short_big, {ONE: 1}, size: 16, big: true
+      enum :short_little, {ONE: 1}, size: 16, big: false
     end
 
     enum_helper(enums)
@@ -816,11 +820,21 @@ class LibBinTest < Minitest::Test
       set_type_size 8
       set_map({ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8})
     end
+    e4 = Class::new(LibBin::Structure::Enum) do |c|
+      c.type = LibBin::Structure::Int16_BE
+      c.map = {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
+    end
+    e5 = Class::new(LibBin::Structure::Enum) do |c|
+      c.type = LibBin::Structure::Int16_LE
+      c.map = {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
+    end
     enums = Class::new(LibBin::Structure) do
       field :short, e1, length: 7
       field :short2, e1
       field :def, e2, length: 2
       field :byte, e3, length: 8
+      field :short_big, e4
+      field :short_little, e5
     end
 
     enum_helper(enums)
@@ -834,9 +848,12 @@ class LibBinTest < Minitest::Test
             0b10001001011_011_11,
             0xff012345,
             0xff812345,
-            0xff812345]
-    str_le.write vals.pack("S<3L<3")
-    str_be.write vals.pack("S>3L>3")
+            0xff812345,
+            0xff012345,
+            0xff012345,
+           ]
+    str_le.write vals.pack("S<3L<3L>1L<1")
+    str_be.write vals.pack("S>3L>3L>1L<1")
     str_le.rewind
     str_be.rewind
     files = { false => str_le, true => str_be }
@@ -855,6 +872,8 @@ class LibBinTest < Minitest::Test
       assert_equal(0x012345, b.b3[0].a)
       assert_equal(-8314043, b.b3[1].a)
       assert_equal(0x812345, b.b4.a)
+      assert_equal(0x012345, b.b5.a)
+      assert_equal(0x012345, b.b6.a)
       str = new_stringio
       bitfields.dump(b, str, big)
       f.rewind
@@ -877,6 +896,8 @@ class LibBinTest < Minitest::Test
       bitfield :b2, { a: 2, b: 3, c: 11 }, size: 16, signed: true
       bitfield :b3, { a: 24 }, signed: true, length: 2
       bitfield :b4, { a: 24 }
+      bitfield :b5, { a: 24 }, big: true
+      bitfield :b6, { a: 24 }, big: false
     end
     bitfield_helper bitfields
   end
@@ -897,11 +918,21 @@ class LibBinTest < Minitest::Test
     b4 = Class::new(LibBin::Structure::Bitfield) do
       set_map({ a: 24 })
     end
+    b5 = Class::new(LibBin::Structure::Bitfield) do
+      set_type LibBin::Structure::Int32_BE
+      set_map({ a: 24 })
+    end
+    b6 = Class::new(LibBin::Structure::Bitfield) do
+      set_type LibBin::Structure::Int32_LE
+      set_map({ a: 24 })
+    end
     bitfields = Class::new(LibBin::Structure) do
       field :b1, b1, length: 2
       field :b2, b2
       field :b3, b3, length: 2
       field :b4, b4
+      field :b5, b5
+      field :b6, b6
     end
     bitfield_helper bitfields
   end

@@ -337,17 +337,21 @@ EOF
       class << self
         #get the enum map
         attr_reader :map
+        # Signedness of the underlying type
+        attr_reader :signed
         # Get the underlying type
         attr_accessor :type
 
         # Specify the size of the underlying type
-        def type_size=(sz)
-          t = eval "Int#{sz}"
-          raise "unsupported enum size #{sz}" unless t
+        def set_type_size(sz, signed = true, big = nil)
+          tname = "#{signed ? "" : "U"}Int#{sz}"
+          tname << (big ? "_BE" : "_LE") unless big.nil?
+          t = eval tname
+          raise "unsupported bitfield type #{tname}" unless t
           @type = t
+          @signed = signed
           return sz
         end
-        alias set_type_size type_size=
 
         # Get the underlying type size in bits
         def type_size
@@ -472,11 +476,13 @@ EOF
     # @param name [Symbol,String] name of the field.
     # @param map [Hash{Symbol => Integer}] enum values.
     # @param size [Integer] size in bits of the underlying integer
+    # @param signed [Boolean] signedness of the underlying type
+    # @param big [Boolean] endianness of the underlying type
     # @return self
-    def self.enum(name, map, size: 32, length: nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil)
+    def self.enum(name, map, size: 32, signed: false, big: nil, length: nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil)
       klass = Class.new(Enum) do |c|
-        c.type_size = size
-        c.map = map
+        c.set_type_size(size, signed, big)
+        c.set_map(map)
       end
       if klass.always_align
         al = klass.align
@@ -509,8 +515,9 @@ EOF
         attr_reader :type
 
         # Set the size and signedness of the underlying type
-        def set_type_size(sz, signed = false)
+        def set_type_size(sz, signed = false, big = nil)
           tname = "#{signed ? "" : "U"}Int#{sz}"
+          tname << (big ? "_BE" : "_LE") unless big.nil?
           t = eval tname
           raise "unsupported bitfield type #{tname}" unless t
           @type = t
@@ -693,10 +700,11 @@ EOF
     # @param map [Hash{Symbol => Integer}] bitfield field names and number of bits.
     # @param size [Integer] size in bits of the underlying integer
     # @param signed [Boolean] signedness of the underlying type
+    # @param big [Boolean] endianness of the underlying type
     # @return self
-    def self.bitfield(name, map, size: 32, signed: false, length: nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil)
+    def self.bitfield(name, map, size: 32, signed: false, big: nil, length: nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil)
       klass = Class.new(Bitfield) do |c|
-        c.set_type_size(size, signed)
+        c.set_type_size(size, signed, big)
         c.set_map(map)
       end
       if klass.always_align
