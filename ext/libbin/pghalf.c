@@ -57,17 +57,13 @@ static inline uint32_t _uint32_dec( uint32_t a )
   return (a - 1);
 }
 
-// Increment
-static inline uint32_t _uint32_inc( uint32_t a )
-{
-  return (a + 1);
-}
-
+#ifndef __GNUC__
 // Complement
 static inline uint32_t _uint32_not( uint32_t a )
 {
   return (~a);
 }
+#endif
 
 // Negate
 static inline uint32_t _uint32_neg( uint32_t a )
@@ -87,12 +83,6 @@ static inline uint32_t _uint32_and( uint32_t a, uint32_t b )
   return (a & b);
 }
 
-// Exclusive Or
-static inline uint32_t _uint32_xor( uint32_t a, uint32_t b )
-{
-  return (a ^ b);
-}
-
 // And with Complement
 static inline uint32_t _uint32_andc( uint32_t a, uint32_t b )
 {
@@ -105,11 +95,13 @@ static inline uint32_t _uint32_or( uint32_t a, uint32_t b )
   return (a | b);
 }
 
+#ifndef __GNUC__
 // Shift Right Logical
 static inline uint32_t _uint32_srl( uint32_t a, int sa )
 {
   return (a >> sa);
 }
+#endif
 
 // Shift Left Logical
 static inline uint32_t _uint32_sll( uint32_t a, int sa )
@@ -129,12 +121,6 @@ static inline uint32_t _uint32_sub( uint32_t a, uint32_t b )
   return (a - b);
 }
 
-// Multiply
-static inline uint32_t _uint32_mul( uint32_t a, uint32_t b )
-{
-  return (a * b);
-}
-
 // Select on Sign bit
 static inline uint32_t _uint32_sels( uint32_t test, uint32_t a, uint32_t b )
 {
@@ -142,124 +128,6 @@ static inline uint32_t _uint32_sels( uint32_t test, uint32_t a, uint32_t b )
   const uint32_t sel_a  = _uint32_and(  a,     mask  );
   const uint32_t sel_b  = _uint32_andc( b,     mask  );
   const uint32_t result = _uint32_or(   sel_a, sel_b );
-
-  return (result);
-}
-
-// Select Bits on mask
-static inline uint32_t _uint32_selb( uint32_t mask, uint32_t a, uint32_t b )
-{
-  const uint32_t sel_a  = _uint32_and(  a,     mask  );
-  const uint32_t sel_b  = _uint32_andc( b,     mask  );
-  const uint32_t result = _uint32_or(   sel_a, sel_b );
-
-  return (result);
-}
-
-// Load Immediate
-static inline uint16_t _uint16_li( uint16_t a )
-{
-  return (a);
-}
-
-// Extend sign
-static inline uint16_t _uint16_ext( uint16_t a )
-{
-  return (((int16_t)a)>>15);
-}
-
-// Negate
-static inline uint16_t _uint16_neg( uint16_t a )
-{
-  return (-a);
-}
-
-// Complement
-static inline uint16_t _uint16_not( uint16_t a )
-{
-  return (~a);
-}
-
-// Decrement
-static inline uint16_t _uint16_dec( uint16_t a )
-{
-  return (a - 1);
-}
-
-// Shift Left Logical
-static inline uint16_t _uint16_sll( uint16_t a, int sa )
-{
-  return (a << sa);
-}
-
-// Shift Right Logical
-static inline uint16_t _uint16_srl( uint16_t a, int sa )
-{
-  return (a >> sa);
-}
-
-// Add
-static inline uint16_t _uint16_add( uint16_t a, uint16_t b )
-{
-  return (a + b);
-}
-
-// Subtract
-static inline uint16_t _uint16_sub( uint16_t a, uint16_t b )
-{
-  return (a - b);
-}
-
-// And
-static inline uint16_t _uint16_and( uint16_t a, uint16_t b )
-{
-  return (a & b);
-}
-
-// Or
-static inline uint16_t _uint16_or( uint16_t a, uint16_t b )
-{
-  return (a | b);
-}
-
-// Exclusive Or
-static inline uint16_t _uint16_xor( uint16_t a, uint16_t b )
-{
-  return (a ^ b);
-}
-
-// And with Complement
-static inline uint16_t _uint16_andc( uint16_t a, uint16_t b )
-{
-  return (a & ~b);
-}
-
-// And then Shift Right Logical
-static inline uint16_t _uint16_andsrl( uint16_t a, uint16_t b, int sa )
-{
-  return ((a & b) >> sa);
-}
-
-// Shift Right Logical then Mask
-static inline uint16_t _uint16_srlm( uint16_t a, int sa, uint16_t mask )
-{
-  return ((a >> sa) & mask);
-}
-
-// Add then Mask
-static inline uint16_t _uint16_addm( uint16_t a, uint16_t b, uint16_t mask )
-{
-  return ((a + b) & mask);
-}
-
-
-// Select on Sign bit
-static inline uint16_t _uint16_sels( uint16_t test, uint16_t a, uint16_t b )
-{
-  const uint16_t mask   = _uint16_ext( test );
-  const uint16_t sel_a  = _uint16_and(  a,     mask  );
-  const uint16_t sel_b  = _uint16_andc( b,     mask  );
-  const uint16_t result = _uint16_or(   sel_a, sel_b );
 
   return (result);
 }
@@ -301,36 +169,6 @@ static inline uint32_t _uint32_cntlz( uint32_t x )
   const uint32_t x18 = _uint32_add(  x16, x17 );
   const uint32_t x19 = _uint32_and(  x18, 0x0000003f );
   return ( x19 );
-#endif
-}
-
-// Count Leading Zeros
-static inline uint16_t _uint16_cntlz( uint16_t x )
-{
-#ifdef __GNUC__
-  uint16_t nlz32 = (uint16_t)_uint32_cntlz( (uint32_t)x );
-  uint32_t nlz   = _uint32_sub( nlz32, 16 );
-  return (nlz);
-#else
-  const uint16_t x0  = _uint16_srl(  x,  1 );
-  const uint16_t x1  = _uint16_or(   x,  x0 );
-  const uint16_t x2  = _uint16_srl(  x1, 2 );
-  const uint16_t x3  = _uint16_or(   x1, x2 );
-  const uint16_t x4  = _uint16_srl(  x3, 4 );
-  const uint16_t x5  = _uint16_or(   x3, x4 );
-  const uint16_t x6  = _uint16_srl(  x5, 8 );
-  const uint16_t x7  = _uint16_or(   x5, x6 );
-  const uint16_t x8  = _uint16_not(  x7 );
-  const uint16_t x9  = _uint16_srlm( x8, 1, 0x5555 );
-  const uint16_t xA  = _uint16_sub(  x8, x9 );
-  const uint16_t xB  = _uint16_and(  xA, 0x3333 );
-  const uint16_t xC  = _uint16_srlm( xA, 2, 0x3333 );
-  const uint16_t xD  = _uint16_add(  xB, xC );
-  const uint16_t xE  = _uint16_srl(  xD, 4 );
-  const uint16_t xF  = _uint16_addm( xD, xE, 0x0f0f );
-  const uint16_t x10 = _uint16_srl(  xF, 8 );
-  const uint16_t x11 = _uint16_addm( xF, x10, 0x001f );
-  return ( x11 );
 #endif
 }
 

@@ -999,6 +999,7 @@ static VALUE cStructure_singl_load(int argc, VALUE *argv, VALUE self) {
 }
 
 static VALUE cStructure_singl_dump(int argc, VALUE *argv, VALUE self) {
+  (void)self;
   VALUE value;
   VALUE output;
   VALUE output_big;
@@ -1054,6 +1055,7 @@ static VALUE cStructure_singl_convert(int argc, VALUE *argv, VALUE self) {
 }
 
 static VALUE cStructure_singl_shape(int argc, VALUE *argv, VALUE self) {
+  (void)self;
   VALUE value;
   VALUE previous_offset;
   VALUE parent;

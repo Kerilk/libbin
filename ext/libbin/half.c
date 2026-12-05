@@ -173,11 +173,13 @@ static inline uint16_t _uint16_neg( uint16_t a )
   return (-a);
 }
 
+#ifndef __GNUC__
 // Complement
 static inline uint16_t _uint16_not( uint16_t a )
 {
   return (~a);
 }
+#endif
 
 // Decrement
 static inline uint16_t _uint16_dec( uint16_t a )
@@ -245,11 +247,13 @@ static inline uint16_t _uint16_srlm( uint16_t a, int sa, uint16_t mask )
   return ((a >> sa) & mask);
 }
 
+#ifndef __GNUC__
 // Add then Mask
 static inline uint16_t _uint16_addm( uint16_t a, uint16_t b, uint16_t mask )
 {
   return ((a + b) & mask);
 }
+#endif
 
 
 // Select on Sign bit

@@ -9,6 +9,7 @@ VALUE cScalar;
 static ID id_read, id_write;
 
 static VALUE cScalar_always_align(VALUE self) {
+  (void)self;
   return Qfalse;
 }
 
@@ -74,6 +75,9 @@ do {                                                                           \
 
 #define MAKE_LOAD_ENDIAN(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)        \
 do {                                                                       \
+  if (NIL_P(input_big))                                                    \
+    input_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);         \
+  unsigned little = RTEST(input_big) ? 0 : 1;                              \
   if (little)                                                              \
     MAKE_LOAD_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT ## _ ## le ); \
   else                                                                     \
@@ -81,7 +85,10 @@ do {                                                                       \
 } while (0)
 
 #define MAKE_LOAD(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT) \
-  MAKE_LOAD_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)
+do {                                                         \
+  (void)input_big;                                           \
+  MAKE_LOAD_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT); \
+} while (0)
 
 /* load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil) */
 #define MAKE_TYPE_LOAD(CLASS, MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT, LOAD) \
@@ -91,9 +98,6 @@ static VALUE CLASS ## _load(int argc, VALUE* argv, VALUE self) {               \
   VALUE input_big;                                                             \
   VALUE length;                                                                \
   rb_scan_args(argc, argv, "14", &input, &input_big, NULL, NULL, &length);     \
-  if (NIL_P(input_big))                                                        \
-    input_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);             \
-  unsigned little = RTEST(input_big) ? 0 : 1;                                  \
   long n = RTEST(length) ? NUM2LONG(length) : 1;                               \
   if (n < 0)                                                                   \
     rb_raise(rb_eArgError, "length must be non-negative: %ld", n);             \
@@ -129,6 +133,9 @@ do {                                                                        \
 
 #define MAKE_DUMP_ENDIAN(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)        \
 do {                                                                       \
+  if (NIL_P(output_big))                                                   \
+    output_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);        \
+  unsigned little = RTEST(output_big) ? 0 : 1;                             \
   if (little)                                                              \
     MAKE_DUMP_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT ## _ ## le ); \
   else                                                                     \
@@ -136,7 +143,10 @@ do {                                                                       \
 } while (0)
 
 #define MAKE_DUMP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT) \
-  MAKE_DUMP_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)
+do {                                                         \
+  (void)output_big;                                          \
+  MAKE_DUMP_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT); \
+} while (0)
 
 /* dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil) */
 #define MAKE_TYPE_DUMP(CLASS, MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT, DUMP)       \
@@ -147,9 +157,6 @@ static VALUE CLASS ## _dump(int argc, VALUE* argv, VALUE self) {                
   VALUE output_big;                                                                  \
   VALUE length;                                                                      \
   rb_scan_args(argc, argv, "24", &value, &output, &output_big, NULL, NULL, &length); \
-  if (NIL_P(output_big))                                                             \
-    output_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);                  \
-  unsigned little = RTEST(output_big) ? 0 : 1;                                       \
   long n = RTEST(length) ? NUM2LONG(length) : 1;                                     \
   if (n < 0)                                                                         \
     rb_raise(rb_eArgError, "length must be non-negative: %ld", n);                   \
@@ -193,6 +200,12 @@ do {                                                                            
 
 #define MAKE_CONVERT_ENDIAN(MAPPED_TYPE, MAPPED_SWAP, RUBY_CONVERT, NATIVE_CONVERT)                        \
 do {                                                                                                       \
+  if (NIL_P(input_big))                                                                                    \
+    input_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);                                         \
+  unsigned little_input = RTEST(input_big) ? 0 : 1;                                                        \
+  if (NIL_P(output_big))                                                                                   \
+    output_big = little_input ? Qtrue : Qfalse;                                                            \
+  unsigned little_output = RTEST(output_big) ? 0 : 1;                                                      \
   if (little_input)                                                                                        \
     MAKE_CONVERT_LOOP(MAPPED_TYPE, MAPPED_SWAP, !little_output, RUBY_CONVERT, NATIVE_CONVERT ## _ ## le ); \
   else                                                                                                     \
@@ -200,7 +213,11 @@ do {                                                                            
 } while (0)
 
 #define MAKE_CONVERT(MAPPED_TYPE, MAPPED_SWAP, RUBY_CONVERT, NATIVE_CONVERT) \
-  MAKE_CONVERT_LOOP(MAPPED_TYPE, MAPPED_SWAP, 0, RUBY_CONVERT, NATIVE_CONVERT)
+do {                                                                         \
+  (void)input_big;                                                           \
+  (void)output_big;                                                          \
+  MAKE_CONVERT_LOOP(MAPPED_TYPE, MAPPED_SWAP, 0, RUBY_CONVERT, NATIVE_CONVERT); \
+} while (0)
 
 
 /* convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil) */
@@ -213,12 +230,6 @@ static VALUE CLASS ## _convert(int argc, VALUE* argv, VALUE self) {             
   VALUE output_big;                                                                                        \
   VALUE length;                                                                                            \
   rb_scan_args(argc, argv, "25", &input, &output, &input_big, &output_big, NULL, NULL, &length);           \
-  if (NIL_P(input_big))                                                                                    \
-    input_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);                                         \
-  unsigned little_input = RTEST(input_big) ? 0 : 1;                                                        \
-  if (NIL_P(output_big))                                                                                   \
-    output_big = little_input ? Qtrue : Qfalse;                                                            \
-  unsigned little_output = RTEST(output_big) ? 0 : 1;                                                      \
   long n = RTEST(length) ? NUM2LONG(length) : 1;                                                           \
   if (n < 0)                                                                                               \
     rb_raise(rb_eArgError, "length must be non-negative: %ld", n);                                         \

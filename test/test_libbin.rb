@@ -592,14 +592,13 @@ class LibBinTest < Minitest::Test
       LibBin.output = nil
       [false, true].each { |big|
         open_bin("test_size_#{SUFFIX[big]}.bin") do |f|
-          struct = nil
           assert_raises {
-            struct = s::load(f, big)
+            s::load(f, big)
           }
           str = new_stringio
           f.rewind
           assert_raises {
-            struct = s::convert(f, str, big, !big)
+            s::convert(f, str, big, !big)
           }
         end
       }
@@ -787,7 +786,7 @@ class LibBinTest < Minitest::Test
         open_bin("enum_#{SUFFIX[!big]}.bin") do |g|
           str = new_stringio
           f.rewind
-          t = enums.convert(f, str, big, !big)
+          enums.convert(f, str, big, !big)
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -882,7 +881,7 @@ class LibBinTest < Minitest::Test
       g = files[!big]
       str = new_stringio
       f.rewind
-      t = bitfields.convert(f, str, big, !big)
+      bitfields.convert(f, str, big, !big)
       str.rewind
       assert_equal(g.read, str.read)
       f.rewind
@@ -977,7 +976,7 @@ class LibBinTest < Minitest::Test
       g = files[!big]
       str = new_stringio
       f.rewind
-      t = a3.convert(f, str, big, !big)
+      a3.convert(f, str, big, !big)
       str.rewind
       assert_equal(g.read, str.read)
       f.rewind

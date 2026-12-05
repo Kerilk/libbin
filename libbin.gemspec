@@ -11,7 +11,6 @@ Gem::Specification.new do |s|
   s.license = 'BSD-2-Clause'
   s.required_ruby_version = '>= 2.7.0'
   s.metadata = {
-    'homepage_uri'      => s.homepage,
     'source_code_uri'   => s.homepage,
     'documentation_uri' => 'https://kerilk.github.io/libbin/',
     'bug_tracker_uri'   => "#{s.homepage}/issues",
