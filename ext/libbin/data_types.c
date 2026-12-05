@@ -102,6 +102,15 @@ static VALUE CLASS ## _shape(int argc, VALUE* argv, VALUE self) {               
   return rb_class_new_instance(2, args, kind);                                               \
 }
 
+static inline int libbin_all_plain_numbers(const VALUE *ptr, long n) {
+  for (long i = 0; i < n; i++) {
+    VALUE v = ptr[i];
+    if (!FIXNUM_P(v) && !RB_FLOAT_TYPE_P(v) && !RB_INTEGER_TYPE_P(v))
+      return 0;
+  }
+  return 1;
+}
+
 #define MAKE_LOAD_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)              \
 do {                                                                           \
   if (RTEST(length)) {                                                         \
@@ -109,7 +118,7 @@ do {                                                                           \
     for (long i = 0; i < n; i++) {                                             \
       MAPPED_TYPE elem;                                                        \
       memcpy(&elem, data + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE)); \
-      rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                \
+      rb_ary_push(res, RUBY_CONVERT(NATIVE_CONVERT(elem)));                    \
     }                                                                          \
   } else {                                                                     \
     MAPPED_TYPE elem;                                                          \
@@ -175,11 +184,28 @@ do {                                                                           \
           RARRAY_LEN(value), n);                                               \
     if (cnt <= 256) {                                                          \
       char sbuf[256];                                                          \
-      for (long i = 0; i < n; i++) {                                           \
-        MAPPED_TYPE v = NATIVE_CONVERT(RUBY_CONVERT(rb_ary_entry(value, i)));  \
-        memcpy(sbuf + (size_t)i * sizeof(MAPPED_TYPE), &v, sizeof(MAPPED_TYPE)); \
+      if (libbin_all_plain_numbers(RARRAY_CONST_PTR(value), n)) {              \
+        const VALUE *elems = RARRAY_CONST_PTR(value);                          \
+        for (long i = 0; i < n; i++) {                                         \
+          MAPPED_TYPE v = NATIVE_CONVERT(RUBY_CONVERT(elems[i]));              \
+          memcpy(sbuf + (size_t)i * sizeof(MAPPED_TYPE), &v, sizeof(MAPPED_TYPE)); \
+        }                                                                      \
+      } else {                                                                 \
+        for (long i = 0; i < n; i++) {                                         \
+          MAPPED_TYPE v = NATIVE_CONVERT(RUBY_CONVERT(rb_ary_entry(value, i))); \
+          memcpy(sbuf + (size_t)i * sizeof(MAPPED_TYPE), &v, sizeof(MAPPED_TYPE)); \
+        }                                                                      \
       }                                                                        \
       libbin_io_write_bytes(bio, sbuf, cnt);                                   \
+    } else if (bio->kind != LIBBIN_IO_GENERIC &&                               \
+               libbin_all_plain_numbers(RARRAY_CONST_PTR(value), n)) {         \
+      char *dst = libbin_io_write_reserve_direct(bio, cnt);                    \
+      const VALUE *elems = RARRAY_CONST_PTR(value);                            \
+      for (long i = 0; i < n; i++) {                                           \
+        MAPPED_TYPE v = NATIVE_CONVERT(RUBY_CONVERT(elems[i]));                \
+        memcpy(dst + (size_t)i * sizeof(MAPPED_TYPE), &v, sizeof(MAPPED_TYPE)); \
+      }                                                                        \
+      RB_GC_GUARD(value);                                                      \
     } else {                                                                   \
       VALUE tmp = rb_str_buf_new((long)cnt);                                   \
       char *dst = RSTRING_PTR(tmp);                                            \
@@ -255,18 +281,37 @@ do {                                                                            
         for (long i = 0; i < n; i++) {                                                       \
           MAPPED_TYPE elem;                                                                  \
           memcpy(&elem, src + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE));         \
-          rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                          \
+          rb_ary_push(res, RUBY_CONVERT(NATIVE_CONVERT(elem)));                              \
           elem = MAPPED_SWAP(elem);                                                          \
           memcpy(sbuf + (size_t)i * sizeof(MAPPED_TYPE), &elem, sizeof(MAPPED_TYPE));        \
         }                                                                                    \
         libbin_io_write_bytes(out_io, sbuf, cnt);                                            \
+      } else if (out_io->kind != LIBBIN_IO_GENERIC &&                                        \
+                 in_io->io != out_io->io &&                                                  \
+                 (NIL_P(in_io->buf_str) || in_io->buf_str != out_io->buf_str)) {             \
+        for (long i = 0; i < n; i++) {                                                       \
+          MAPPED_TYPE elem;                                                                  \
+          memcpy(&elem, src + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE));         \
+          rb_ary_push(res, RUBY_CONVERT(NATIVE_CONVERT(elem)));                              \
+        }                                                                                    \
+        if (in_io->kind == LIBBIN_IO_STRINGIO || in_io->kind == LIBBIN_IO_STRING)            \
+          src = RSTRING_PTR(in_io->buf_str) + (in_io->pos - (ptrdiff_t)cnt);                 \
+        else if (in_io->kind == LIBBIN_IO_GENERIC)                                           \
+          src = RSTRING_PTR(guard);                                                          \
+        char *dst = libbin_io_write_reserve_direct(out_io, cnt);                             \
+        for (long i = 0; i < n; i++) {                                                       \
+          MAPPED_TYPE elem;                                                                  \
+          memcpy(&elem, src + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE));         \
+          elem = MAPPED_SWAP(elem);                                                          \
+          memcpy(dst + (size_t)i * sizeof(MAPPED_TYPE), &elem, sizeof(MAPPED_TYPE));         \
+        }                                                                                    \
       } else {                                                                               \
         VALUE out_str = rb_str_buf_new((long)cnt);                                           \
         char *dst = RSTRING_PTR(out_str);                                                    \
         for (long i = 0; i < n; i++) {                                                       \
           MAPPED_TYPE elem;                                                                  \
           memcpy(&elem, src + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE));         \
-          rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                          \
+          rb_ary_push(res, RUBY_CONVERT(NATIVE_CONVERT(elem)));                              \
           elem = MAPPED_SWAP(elem);                                                          \
           memcpy(dst + (size_t)i * sizeof(MAPPED_TYPE), &elem, sizeof(MAPPED_TYPE));         \
         }                                                                                    \
@@ -281,7 +326,7 @@ do {                                                                            
       for (long i = 0; i < n; i++) {                                                         \
         MAPPED_TYPE elem;                                                                    \
         memcpy(&elem, src + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE));           \
-        rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                            \
+        rb_ary_push(res, RUBY_CONVERT(NATIVE_CONVERT(elem)));                                \
       }                                                                                      \
       if (out_io->kind == LIBBIN_IO_GENERIC && in_io->kind == LIBBIN_IO_GENERIC)             \
         libbin_io_write_ruby_str(out_io, guard);                                             \
@@ -1193,6 +1238,30 @@ libbin_scalar_kind_t libbin_lookup_scalar_kind(VALUE klass) {
       return (libbin_scalar_kind_t)i;
   }
   return SCALAR_NONE;
+}
+
+size_t libbin_scalar_elem_size(libbin_scalar_kind_t kind) {
+  switch (kind) {
+    case SCALAR_INT8: case SCALAR_INT8_LE: case SCALAR_INT8_BE:
+    case SCALAR_UINT8: case SCALAR_UINT8_LE: case SCALAR_UINT8_BE:
+    case SCALAR_STR: case SCALAR_ZSTR: case SCALAR_SKIP:
+      return 1;
+    case SCALAR_HALF: case SCALAR_HALF_LE: case SCALAR_HALF_BE:
+    case SCALAR_PGHALF: case SCALAR_PGHALF_LE: case SCALAR_PGHALF_BE:
+    case SCALAR_INT16: case SCALAR_INT16_LE: case SCALAR_INT16_BE:
+    case SCALAR_UINT16: case SCALAR_UINT16_LE: case SCALAR_UINT16_BE:
+      return 2;
+    case SCALAR_INT32: case SCALAR_INT32_LE: case SCALAR_INT32_BE:
+    case SCALAR_UINT32: case SCALAR_UINT32_LE: case SCALAR_UINT32_BE:
+    case SCALAR_FLT: case SCALAR_FLT_LE: case SCALAR_FLT_BE:
+      return 4;
+    case SCALAR_INT64: case SCALAR_INT64_LE: case SCALAR_INT64_BE:
+    case SCALAR_UINT64: case SCALAR_UINT64_LE: case SCALAR_UINT64_BE:
+    case SCALAR_DOUBLE: case SCALAR_DOUBLE_LE: case SCALAR_DOUBLE_BE:
+      return 8;
+    default:
+      return 0;
+  }
 }
 
 VALUE libbin_scalar_load_fast(libbin_scalar_kind_t kind, libbin_io_t *io, int input_big, VALUE length) {

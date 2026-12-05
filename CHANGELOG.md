@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added non-seekable / streaming IO support (`IO.pipe`, `Zlib::GzipReader` / `GzipWriter`, duck-typed streams).
   - Added `DataShape#leaves`, `DataShape#gaps`, `DataShape#overlaps`, and `DataShape#to_table` layout inspection helpers.
 - **Performance fast paths**:
-  - Direct C buffer fast paths for `String`, `StringIO`, and `IO::Buffer`.
-  - Cached override bitflags and direct scalar / nested `Structure` C dispatch without per-field Ruby method calls.
+  - Direct C buffer fast paths for `String`, `StringIO`, and `IO::Buffer`, plus zero-copy direct pack/swap on large scalar vectors (`> 256` bytes).
+  - Cached override bitflags and direct scalar / nested `Structure` C dispatch without per-field Ruby method calls, with hoisted scalar-leaf vector loops and output buffer pre-sizing.
+  - Compiled straight-line encode/decode/initializer fast paths for `Bitfield` subclasses.
 - **Structured errors & modern Ruby hygiene**:
   - Added `LibBin::Error < RuntimeError` and subclasses `LibBin::EOFError`, `LibBin::ValidationError`, and `LibBin::AlignmentError` carrying `structure`, `field`, `offset`, and `index`.
   - Added GC compaction support (`rb_gc_mark_movable` and `dcompact` on `Field` and `Structure`).
