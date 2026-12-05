@@ -5,20 +5,104 @@ require_relative 'libbin/data_types'
 # Container module, handles the global state default endianness and error output.
 module LibBin
 
-  @big = [0x12345678].pack("i") == "\x12\x34\x56\x78"
-  @output = $stderr
+  DEFAULT_BIG = ([0x12345678].pack("i") == "\x12\x34\x56\x78").freeze
+  OUTPUT_SILENT = :__libbin_output_silent
+  private_constant :DEFAULT_BIG, :OUTPUT_SILENT
 
-  class << self
-    attr_accessor :big
-    attr_accessor :output
+  if Fiber.respond_to?(:[])
+    def self.fiber_local_get(key)
+      Fiber[key]
+    end
+
+    def self.fiber_local_set(key, val)
+      Fiber[key] = val
+    end
+  else
+    def self.fiber_local_get(key)
+      Thread.current[key]
+    end
+
+    def self.fiber_local_set(key, val)
+      Thread.current[key] = val
+    end
+  end
+  private_class_method :fiber_local_get, :fiber_local_set
+
+  # Returns the current Fiber-local default endianness (+true+ for big endian).
+  def self.big
+    val = fiber_local_get(:libbin_big)
+    val.nil? ? DEFAULT_BIG : val
   end
 
-  # Returns true the default endianness is big
+  # Sets the current Fiber-local default endianness (+nil+ resets to host endianness).
+  def self.big=(val)
+    fiber_local_set(:libbin_big, val.nil? ? nil : !!val)
+    val
+  end
+
+  # Returns the current Fiber-local error output stream (defaults to +$stderr+).
+  def self.output
+    val = fiber_local_get(:libbin_output)
+    return $stderr if val.nil?
+    return nil if val.equal?(OUTPUT_SILENT)
+    val
+  end
+
+  # Sets the current Fiber-local error output stream (+nil+ silences reporting).
+  def self.output=(val)
+    stored = val.nil? ? OUTPUT_SILENT : (val.equal?($stderr) ? nil : val)
+    fiber_local_set(:libbin_output, stored)
+    val
+  end
+
+  # Returns true if the current Fiber-local default endianness is big endian.
   def self.default_big?
-    @big
+    big
+  end
+
+  # Temporarily overrides {LibBin.big} for the duration of the given block.
+  def self.with_endian(endian_big)
+    prev = fiber_local_get(:libbin_big)
+    self.big = endian_big
+    yield
+  ensure
+    fiber_local_set(:libbin_big, prev)
+  end
+
+  # Temporarily overrides {LibBin.output} for the duration of the given block.
+  def self.with_output(io)
+    prev = fiber_local_get(:libbin_output)
+    self.output = io
+    yield
+  ensure
+    fiber_local_set(:libbin_output, prev)
+  end
+
+  # Base exception raised for binary parsing, validation, alignment, and layout errors.
+  class Error < RuntimeError
+    attr_reader :structure, :field, :offset, :index
+
+    def initialize(message = nil, structure: nil, field: nil, offset: nil, index: nil)
+      @structure = structure
+      @field = field
+      @offset = offset
+      @index = index
+      super(message)
+    end
   end
 
   class Structure
+
+    def self.set_fields_array(arr)
+      frozen = arr.dup.freeze
+      if defined?(Ractor) && frozen.all? { |f| Ractor.shareable?(f) }
+        Ractor.make_shareable(frozen)
+      end
+      @fields = frozen
+    end
+    private_class_method :set_fields_array
+
+    set_fields_array([])
 
     # @!parse
     #   attr_accessor :__parent
@@ -49,9 +133,12 @@ module LibBin
 
     # @!visibility private
     def self.inherited(subclass)
-      subclass.instance_variable_set(:@fields, @fields ? @fields.dup : [])
+      subclass.send(:set_fields_array, @fields ? @fields : [])
       subclass.instance_variable_set(:@stride, defined?(@stride) ? @stride : nil)
-      subclass.instance_variable_set(:@promoted_accessors, defined?(@promoted_accessors) && @promoted_accessors ? @promoted_accessors.dup : [])
+      pa = defined?(@promoted_accessors) && @promoted_accessors ? @promoted_accessors.dup : []
+      pa.freeze
+      Ractor.make_shareable(pa) if defined?(Ractor)
+      subclass.instance_variable_set(:@promoted_accessors, pa)
     end
 
     # @!visibility private
@@ -101,7 +188,7 @@ module LibBin
         @always_align = @fields.collect(&:align).select { |v| v }.max || 0
       else
         if align && (!align.kind_of?(Integer) || align <= 0 || (align - 1) & align != 0)
-          raise "alignment must be a power of 2"
+          raise LibBin::AlignmentError, "alignment must be a power of 2"
         end
         @always_align = align
       end

@@ -45,6 +45,7 @@ extern ID id_closed_write_p;
 extern ID id_StringIO;
 extern VALUE rb_str_nul;
 extern VALUE cStringIO_cached;
+extern VALUE eLibBinEOFError;
 
 static VALUE libbin_protect_tell_call(VALUE io) {
   return rb_funcall(io, id_tell, 0);
@@ -70,9 +71,6 @@ static inline int libbin_try_tell_io(VALUE io, ptrdiff_t *out_pos) {
 }
 
 static inline VALUE libbin_get_stringio_class(void) {
-  if (NIL_P(cStringIO_cached) && rb_const_defined(rb_cObject, id_StringIO)) {
-    cStringIO_cached = rb_const_get(rb_cObject, id_StringIO);
-  }
   return cStringIO_cached;
 }
 
@@ -203,7 +201,7 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     long len = RSTRING_LEN(str);
     if (bio->pos < 0 || (size_t)bio->pos > (size_t)len || cnt > (size_t)len - (size_t)bio->pos) {
       long got = (bio->pos >= 0 && bio->pos < len) ? (len - (long)bio->pos) : 0L;
-      rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu", got, cnt);
+      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
     }
     const char *ptr = RSTRING_PTR(str) + bio->pos;
     bio->pos += (ptrdiff_t)cnt;
@@ -222,7 +220,7 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
     if (!raw_base || bio->pos < 0 || (size_t)bio->pos > size || cnt > size - (size_t)bio->pos) {
       long got = (raw_base && bio->pos >= 0 && (size_t)bio->pos < size) ? (long)(size - (size_t)bio->pos) : 0L;
-      rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu", got, cnt);
+      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
     }
     const void *base;
     rb_io_buffer_get_bytes_for_reading(bio->io, &base, &size);
@@ -234,7 +232,7 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
 #endif
   VALUE str = rb_funcall(bio->io, id_read, 1, ULL2NUM(cnt));
   if (NIL_P(str) || (size_t)RSTRING_LEN(str) < cnt)
-    rb_raise(rb_eRuntimeError,
+    rb_raise(eLibBinEOFError,
         "could not read enough data: got %ld needed %zu",
         NIL_P(str) ? 0L : RSTRING_LEN(str), cnt);
   if (bio->non_seekable)
@@ -251,7 +249,7 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
     long len = RSTRING_LEN(str);
     if (bio->pos < 0 || (size_t)bio->pos > (size_t)len || cnt > (size_t)len - (size_t)bio->pos) {
       long got = (bio->pos >= 0 && bio->pos < len) ? (len - (long)bio->pos) : 0L;
-      rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu", got, cnt);
+      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
     }
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
@@ -264,7 +262,7 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
     if (!raw_base || bio->pos < 0 || (size_t)bio->pos > size || cnt > size - (size_t)bio->pos) {
       long got = (raw_base && bio->pos >= 0 && (size_t)bio->pos < size) ? (long)(size - (size_t)bio->pos) : 0L;
-      rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu", got, cnt);
+      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
     }
     bio->pos += (ptrdiff_t)cnt;
     return;
@@ -277,7 +275,7 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
     long got = NIL_P(str) ? 0L : RSTRING_LEN(str);
     if ((size_t)got < chunk) {
       size_t total_got = (cnt - remaining) + (size_t)got;
-      rb_raise(rb_eRuntimeError,
+      rb_raise(eLibBinEOFError,
           "could not read enough data: got %zu needed %zu",
           total_got, cnt);
     }
