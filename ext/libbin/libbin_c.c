@@ -464,11 +464,11 @@ static inline VALUE cStructure_decode_static_conditions(VALUE self, VALUE field)
   data->__length = Qnil;
   data->__count = Qnil;
   if (!RTEST(field_data->sequence)) {
-    data->__offset = cStructure_decode_seek_offset(self, field_data->offset, field_data->relative_offset, field_data->align);
-    if (!data->__offset)
-      return Qnil;
     data->__condition = cStructure_decode_condition(self, field_data->condition);
     if (!RTEST(data->__condition))
+      return Qnil;
+    data->__offset = cStructure_decode_seek_offset(self, field_data->offset, field_data->relative_offset, field_data->align);
+    if (data->__offset == Qfalse)
       return Qnil;
     data->__type = cStructure_decode_type(self, field_data->type);
     data->__length = cStructure_decode_length(self, field_data->length);
@@ -488,11 +488,11 @@ static inline VALUE cStructure_decode_dynamic_conditions(VALUE self, VALUE field
   data->__condition = Qnil;
   data->__type = Qnil;
   data->__length = Qnil;
-  data->__offset = cStructure_decode_seek_offset(self, field_data->offset, field_data->relative_offset, field_data->align);
-  if (!data->__offset)
-    return Qfalse;
   data->__condition = cStructure_decode_condition(self, field_data->condition);
   if (!RTEST(data->__condition))
+    return Qfalse;
+  data->__offset = cStructure_decode_seek_offset(self, field_data->offset, field_data->relative_offset, field_data->align);
+  if (data->__offset == Qfalse)
     return Qfalse;
   data->__type = cStructure_decode_type(self, field_data->type);
   data->__length = cStructure_decode_length(self, field_data->length);
@@ -1362,10 +1362,10 @@ static void define_cStructure() {
    *       __length = nil
    *       __count = nil
    *       unless field.sequence?
-   *         __offset = __decode_seek_offset(field.offset, field.relative_offset?, field.align)
-   *         return nil if __offset == false
    *         __condition = __decode_condition(field.condition)
    *         return nil unless __condition
+   *         __offset = __decode_seek_offset(field.offset, field.relative_offset?, field.align)
+   *         return nil if __offset == false
    *         __type = __decode_type(field.type)
    *         __length = __decode_length(field.length)
    *       end
@@ -1389,10 +1389,10 @@ static void define_cStructure() {
    *       __condition = nil
    *       __type = nil
    *       __length = nil
-   *       __offset = __decode_seek_offset(field.offset, field.relative_offset?, field.align)
-   *       return false if __offset == false
    *       __condition = __decode_condition(field.condition)
    *       return false unless __condition
+   *       __offset = __decode_seek_offset(field.offset, field.relative_offset?, field.align)
+   *       return false if __offset == false
    *       __type = __decode_type(field.type)
    *       __length = __decode_length(field.length)
    *       return true
