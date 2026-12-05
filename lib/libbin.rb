@@ -50,6 +50,7 @@ module LibBin
     # @!visibility private
     def self.inherited(subclass)
       subclass.instance_variable_set(:@fields, @fields ? @fields.dup : [])
+      subclass.instance_variable_set(:@stride, defined?(@stride) ? @stride : nil)
     end
 
     # @!visibility private
@@ -104,6 +105,39 @@ module LibBin
         @always_align = align
       end
       align
+    end
+
+    STRIDE_UNSET = Object.new.freeze
+    private_constant :STRIDE_UNSET
+
+    # Set or get the minimum fixed stride (byte size) for the structure.
+    # @param val [Integer, String, Proc, nil] fixed byte stride or expression
+    # @return [Integer, Proc, nil]
+    def self.stride(val = STRIDE_UNSET)
+      return (defined?(@stride) ? @stride : nil) if val.equal?(STRIDE_UNSET)
+      self.stride = val
+      self
+    end
+
+    # Set the fixed stride (byte size) for the structure.
+    # @param val [Integer, String, Proc, nil] fixed byte stride or expression
+    # @return [Integer, Proc, nil]
+    def self.stride=(val)
+      case val
+      when nil
+        @stride = nil
+      when Integer
+        raise ArgumentError, "stride must be positive: #{val}" if val <= 0
+        @stride = val
+      when String
+        @stride = __preprocess_expression(val)
+      when Proc
+        @stride = val
+      else
+        raise TypeError, "stride must be an Integer, String, Proc, or nil"
+      end
+      Structure.__bump_override_gen
+      val
     end
 
     class << self

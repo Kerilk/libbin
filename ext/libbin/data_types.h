@@ -23,6 +23,9 @@ typedef enum {
   SCALAR_FLT,     SCALAR_FLT_LE,     SCALAR_FLT_BE,
   SCALAR_DOUBLE,  SCALAR_DOUBLE_LE,  SCALAR_DOUBLE_BE,
   SCALAR_STR,
+  SCALAR_ZSTR,
+  SCALAR_SKIP,
+  SCALAR_ALIGN_TO,
   SCALAR_COUNT
 } libbin_scalar_kind_t;
 
@@ -34,6 +37,7 @@ extern ID id_default_big_p;
 extern int libbin_scalar_overridden;
 
 void define_cScalar(void);
+void libbin_copy_bytes(libbin_io_t *in_io, libbin_io_t *out_io, size_t cnt);
 libbin_scalar_kind_t libbin_lookup_scalar_kind(VALUE klass);
 VALUE libbin_scalar_load_fast(libbin_scalar_kind_t kind, libbin_io_t *io, int input_big, VALUE length);
 void libbin_scalar_dump_fast(libbin_scalar_kind_t kind, VALUE value, libbin_io_t *io, int output_big, VALUE length);
