@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            ruby: '3.1'
+          - os: ubuntu-latest
+            ruby: '3.2'
+          - os: ubuntu-latest
+            ruby: '3.3'
+          - os: ubuntu-latest
+            ruby: '3.4'
+          - os: macos-latest
+            ruby: '3.3'
+          - os: windows-latest
+            ruby: '3.3'
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+
+      - name: Install development dependencies
+        run: gem install minitest rake float-formats --no-document
+
+      - name: Compile extension and run tests
+        run: rake test
+
+      - name: Verify gem build
+        run: gem build libbin.gemspec
