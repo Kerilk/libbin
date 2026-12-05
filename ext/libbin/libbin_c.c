@@ -5,7 +5,7 @@ VALUE cField;
 VALUE mLibBin;
 VALUE cStructure;
 
-static VALUE rb_str_dot_dot;
+static VALUE rb_re_dot_dot;
 static VALUE rb_str___parent;
 static VALUE rb_str_backslash;
 static VALUE rb_str_dot;
@@ -58,7 +58,7 @@ static ID id_gsub;
 static inline VALUE cField_preprocess_expression(VALUE self, VALUE expression) {
   if (T_STRING == TYPE(expression)) {
     VALUE proc = rb_str_new_cstr("proc {");
-    rb_str_buf_append(proc, rb_funcall(rb_funcall(expression, id_gsub, 2, rb_str_dot_dot, rb_str___parent), id_gsub, 2, rb_str_backslash, rb_str_dot));
+    rb_str_buf_append(proc, rb_funcall(rb_funcall(expression, id_gsub, 2, rb_re_dot_dot, rb_str___parent), id_gsub, 2, rb_str_backslash, rb_str_dot));
     rb_str_cat_cstr(proc, "}");
     return rb_obj_instance_eval(1, &proc, self);
   } else
@@ -81,9 +81,9 @@ static VALUE cField_initialize(
   struct cField_data *data;
   TypedData_Get_Struct(self, struct cField_data, &cField_type, data);
   if (RTEST(align)) {
-    size_t a = NUM2LL(align);
-    if (a & (a-1))
-      rb_raise(rb_eRuntimeError, "alignment is not a power of 2: %zu", a);
+    long long a = NUM2LL(align);
+    if (a <= 0 || (a & (a - 1)))
+      rb_raise(rb_eRuntimeError, "alignment is not a power of 2: %lld", a);
   }
   data->name = name;
   tmp = rb_str_dup(rb_obj_as_string(name));
@@ -191,6 +191,7 @@ static VALUE cStructure_initialize(VALUE self) {
   data->__length = Qnil;
   data->__count = Qnil;
   data->__iterator = Qnil;
+  data->__value = Qnil;
   return self;
 }
 
@@ -260,6 +261,8 @@ static VALUE cStructure_set_convert_state(
 
 static ID id___unset_convert_state;
 
+static inline VALUE cStructure_restore_context(VALUE self);
+
 static VALUE cStructure_unset_convert_state(VALUE self) {
   struct cStructure_data *data;
   TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
@@ -271,6 +274,7 @@ static VALUE cStructure_unset_convert_state(VALUE self) {
   data->__index = Qnil;
   data->__position = Qnil;
   data->__cur_position = Qnil;
+  cStructure_restore_context(self);
   return Qnil;
 }
 
@@ -300,6 +304,7 @@ static VALUE cStructure_unset_size_state(VALUE self) {
   data->__index = Qnil;
   data->__position = Qnil;
   data->__cur_position = Qnil;
+  cStructure_restore_context(self);
   return Qnil;
 }
 
@@ -334,6 +339,7 @@ static VALUE cStructure_unset_load_state(VALUE self) {
   data->__index = Qnil;
   data->__position = Qnil;
   data->__cur_position = Qnil;
+  cStructure_restore_context(self);
   return Qnil;
 }
 
@@ -368,6 +374,7 @@ static VALUE cStructure_unset_dump_state(VALUE self) {
   data->__index = Qnil;
   data->__position = Qnil;
   data->__cur_position = Qnil;
+  cStructure_restore_context(self);
   return Qnil;
 }
 
@@ -526,6 +533,8 @@ static inline VALUE cStructure_convert_field(VALUE self, VALUE field) {
 
   if (RTEST(field_data->count)) {
     long count = NUM2LONG(data->__count);
+    if (count < 0)
+      rb_raise(rb_eArgError, "count must be non-negative: %ld", count);
     res = rb_ary_new_capa(count);
 
     for (long i = 0; i < count; i++) {
@@ -578,6 +587,8 @@ static inline VALUE cStructure_load_field(VALUE self, VALUE field) {
 
   if (RTEST(field_data->count)) {
     long count = NUM2LONG(data->__count);
+    if (count < 0)
+      rb_raise(rb_eArgError, "count must be non-negative: %ld", count);
     res = rb_ary_new_capa(count);
 
     for (long i = 0; i < count; i++) {
@@ -623,7 +634,12 @@ static inline VALUE cStructure_dump_field(VALUE self, VALUE values, VALUE field)
   TypedData_Get_Struct(field, struct cField_data, &cField_type, field_data);
 
   if (RTEST(field_data->count)) {
-    long count = RARRAY_LEN(values);
+    Check_Type(values, T_ARRAY);
+    long count = NUM2LONG(data->__count);
+    if (count < 0)
+      rb_raise(rb_eArgError, "count must be non-negative: %ld", count);
+    if (RARRAY_LEN(values) < count)
+      rb_raise(rb_eArgError, "array too short for count: got %ld needed %ld", RARRAY_LEN(values), count);
 
     for (long i = 0; i < count; i++) {
       data->__iterator = LONG2NUM(i);
@@ -675,7 +691,12 @@ static inline VALUE cStructure_shape_field(
   TypedData_Get_Struct(field, struct cField_data, &cField_type, field_data);
 
   if (RTEST(field_data->count)) {
-    long count = RARRAY_LEN(values);
+    Check_Type(values, T_ARRAY);
+    long count = NUM2LONG(data->__count);
+    if (count < 0)
+      rb_raise(rb_eArgError, "count must be non-negative: %ld", count);
+    if (RARRAY_LEN(values) < count)
+      rb_raise(rb_eArgError, "array too short for count: got %ld needed %ld", RARRAY_LEN(values), count);
     res = rb_ary_new_capa(count);
 
     for (long i = 0; i < count; i++) {
@@ -730,11 +751,12 @@ struct fields_state {
 
 static inline VALUE cStructure_fields_rescue(VALUE state_p, VALUE exception) {
   struct fields_state *state = (struct fields_state *)state_p;
+  VALUE out = rb_funcall(mLibBin, rb_intern("output"), 0);
   if (NIL_P(state->field)) {
     struct cStructure_data *data;
     TypedData_Get_Struct(state->self, struct cStructure_data, &cStructure_type, data);
-    if (!NIL_P(rb_funcall(mLibBin, rb_intern("output"), 0)))
-      rb_funcall(rb_funcall(mLibBin, rb_intern("output"), 0), rb_intern("print"), 6,
+    if (!NIL_P(out))
+      rb_funcall(out, rb_intern("print"), 6,
         rb_obj_class(state->self),
         rb_str_new_cstr(": could not load fields, index: "),
         data->__index,
@@ -744,8 +766,8 @@ static inline VALUE cStructure_fields_rescue(VALUE state_p, VALUE exception) {
   } else {
     struct cField_data *field_data;
     TypedData_Get_Struct(state->field, struct cField_data, &cField_type, field_data);
-    if (!NIL_P(rb_funcall(mLibBin, rb_intern("output"), 0)))
-      rb_funcall(rb_funcall(mLibBin, rb_intern("output"), 0), rb_intern("print"), 6,
+    if (!NIL_P(out))
+      rb_funcall(out, rb_intern("print"), 6,
         rb_obj_class(state->self),
         rb_str_new_cstr(": "),
         field_data->name,
@@ -851,6 +873,14 @@ static VALUE cStructure_shape_fields(VALUE self, VALUE kind) {
 
 static ID id___load;
 
+static VALUE cStructure_load_body(VALUE self) {
+  return rb_funcall(self, id___load_fields, 0);
+}
+
+static VALUE cStructure_load_ensure(VALUE self) {
+  return rb_funcall(self, id___unset_load_state, 0);
+}
+
 static inline VALUE cStructure_load(int argc, VALUE *argv, VALUE self) {
   VALUE input;
   VALUE input_big;
@@ -858,12 +888,19 @@ static inline VALUE cStructure_load(int argc, VALUE *argv, VALUE self) {
   VALUE index;
   rb_scan_args(argc, argv, "22", &input, &input_big, &parent, &index);
   rb_funcall(self, id___set_load_state, 4, input, input_big, parent, index);
-  rb_funcall(self, id___load_fields, 0);
-  rb_funcall(self, id___unset_load_state, 0);
+  rb_ensure(cStructure_load_body, self, cStructure_load_ensure, self);
   return self;
 }
 
 static ID id___dump;
+
+static VALUE cStructure_dump_body(VALUE self) {
+  return rb_funcall(self, id___dump_fields, 0);
+}
+
+static VALUE cStructure_dump_ensure(VALUE self) {
+  return rb_funcall(self, id___unset_dump_state, 0);
+}
 
 static inline VALUE cStructure_dump(int argc, VALUE *argv, VALUE self) {
   VALUE output;
@@ -872,12 +909,19 @@ static inline VALUE cStructure_dump(int argc, VALUE *argv, VALUE self) {
   VALUE index;
   rb_scan_args(argc, argv, "22", &output, &output_big, &parent, &index);
   rb_funcall(self, id___set_dump_state, 4, output, output_big, parent, index);
-  rb_funcall(self, id___dump_fields, 0);
-  rb_funcall(self, id___unset_dump_state, 0);
+  rb_ensure(cStructure_dump_body, self, cStructure_dump_ensure, self);
   return self;
 }
 
 static ID id___convert;
+
+static VALUE cStructure_convert_body(VALUE self) {
+  return rb_funcall(self, id___convert_fields, 0);
+}
+
+static VALUE cStructure_convert_ensure(VALUE self) {
+  return rb_funcall(self, id___unset_convert_state, 0);
+}
 
 static VALUE cStructure_convert(int argc, VALUE *argv, VALUE self) {
   VALUE input;
@@ -888,12 +932,25 @@ static VALUE cStructure_convert(int argc, VALUE *argv, VALUE self) {
   VALUE index;
   rb_scan_args(argc, argv, "42", &input, &output, &input_big, &output_big, &parent, &index);
   rb_funcall(self, id___set_convert_state, 6, input, output, input_big, output_big, parent, index);
-  rb_funcall(self, id___convert_fields, 0);
-  rb_funcall(self, id___unset_convert_state, 0);
+  rb_ensure(cStructure_convert_body, self, cStructure_convert_ensure, self);
   return self;
 }
 
 static ID id___shape;
+
+struct shape_body_args {
+  VALUE self;
+  VALUE kind;
+};
+
+static VALUE cStructure_shape_body(VALUE args_p) {
+  struct shape_body_args *args = (struct shape_body_args *)args_p;
+  return rb_funcall(args->self, id___shape_fields, 1, args->kind);
+}
+
+static VALUE cStructure_shape_ensure(VALUE self) {
+  return rb_funcall(self, id___unset_size_state, 0);
+}
 
 static VALUE cStructure_shape(int argc, VALUE *argv, VALUE self) {
   VALUE previous_offset;
@@ -906,8 +963,8 @@ static VALUE cStructure_shape(int argc, VALUE *argv, VALUE self) {
   if (NIL_P(kind))
     kind = cDataShape;
   rb_funcall(self, id___set_size_state, 3, previous_offset, parent, index);
-  VALUE members = rb_funcall(self, id___shape_fields, 1, kind);
-  rb_funcall(self, id___unset_size_state, 0);
+  struct shape_body_args body_args = { self, kind };
+  VALUE members = rb_ensure(cStructure_shape_body, (VALUE)&body_args, cStructure_shape_ensure, self);
   if (RARRAY_LEN(rb_funcall(rb_funcall(members, rb_intern("values"), 0), rb_intern("compact"), 0)) <= 0)
     return Qnil;
   return rb_class_new_instance(1, &members, kind);
@@ -925,6 +982,8 @@ static VALUE cStructure_singl_load(int argc, VALUE *argv, VALUE self) {
   VALUE res;
   if (!NIL_P(length)) {
     long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
     res = rb_ary_new_capa(l);
     for (long i = 0; i < l; i++) {
       VALUE obj = rb_class_new_instance(0, NULL, self);
@@ -950,7 +1009,12 @@ static VALUE cStructure_singl_dump(int argc, VALUE *argv, VALUE self) {
   if (NIL_P(output_big))
     output_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);
   if (!NIL_P(length)) {
+    Check_Type(value, T_ARRAY);
     long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
+    if (RARRAY_LEN(value) < l)
+      rb_raise(rb_eArgError, "array too short for length: got %ld needed %ld", RARRAY_LEN(value), l);
     for (long i = 0; i < l; i++)
       rb_funcall(rb_ary_entry(value, i), id___dump, 4, output, output_big, parent, index);
   } else
@@ -974,6 +1038,8 @@ static VALUE cStructure_singl_convert(int argc, VALUE *argv, VALUE self) {
   VALUE res;
   if (!NIL_P(length)) {
     long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
     res = rb_ary_new_capa(l);
     for (long i = 0; i < l; i++) {
       VALUE obj = rb_class_new_instance(0, NULL, self);
@@ -1001,17 +1067,33 @@ static VALUE cStructure_singl_shape(int argc, VALUE *argv, VALUE self) {
     kind = cDataShape;
   VALUE res;
   if (!NIL_P(length)) {
+    Check_Type(value, T_ARRAY);
     long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
+    if (RARRAY_LEN(value) < l)
+      rb_raise(rb_eArgError, "array too short for length: got %ld needed %ld", RARRAY_LEN(value), l);
+    VALUE cur_offset = previous_offset;
     res = rb_ary_new_capa(l);
-    for (long i = 0; i < l; i++)
-      rb_ary_store(res, i, rb_funcall(rb_ary_entry(value, i), id___shape, 4, previous_offset, parent, index, kind));
+    for (long i = 0; i < l; i++) {
+      VALUE sh = rb_funcall(rb_ary_entry(value, i), id___shape, 4, cur_offset, parent, index, kind);
+      rb_ary_store(res, i, sh);
+      if (!NIL_P(sh)) {
+        VALUE last = rb_funcall(sh, rb_intern("last"), 0);
+        if (RTEST(last)) {
+          ptrdiff_t pos = NUM2LL(last);
+          if (pos >= 0)
+            cur_offset = LL2NUM(pos + 1);
+        }
+      }
+    }
     res = rb_class_new_instance(1, &res, kind);
   } else
     res = rb_funcall(value, id___shape, 4, previous_offset, parent, index, kind);
   return res;
 }
 
-static void define_cStructure() {
+static void define_cStructure(void) {
   id_tell = rb_intern("tell");
   id_seek = rb_intern("seek");
   id_fields = rb_intern("@fields");
@@ -1811,11 +1893,11 @@ static VALUE half_to_string_p(VALUE self, VALUE number, VALUE pack_str) {
   return rb_funcall(arr, rb_intern("pack"), 1, pack_str);
 }
 
-static void define_cField() {
+static void define_cField(void) {
   id_gsub = rb_intern("gsub");
 
-  rb_str_dot_dot = rb_obj_freeze(rb_str_new_cstr(".."));
-  rb_gc_register_mark_object(rb_str_dot_dot);
+  rb_re_dot_dot = rb_obj_freeze(rb_reg_new_str(rb_str_new_cstr("(?<![\\w.])\\.\\.(?=[\\\\.]|$)"), 0));
+  rb_gc_register_mark_object(rb_re_dot_dot);
   rb_str___parent = rb_obj_freeze(rb_str_new_cstr("__parent"));
   rb_gc_register_mark_object(rb_str___parent);
   rb_str_backslash = rb_obj_freeze(rb_str_new_cstr("\\"));
@@ -1874,7 +1956,7 @@ static void define_cField() {
   DEFINE_FIELD_STATE_GETTER(expect);
 }
 
-void Init_libbin_c() {
+void Init_libbin_c(void) {
   mLibBin = rb_define_module("LibBin");
   /**
    * @overload half_from_string(str, unpack_str)
