@@ -180,6 +180,8 @@ module LibBin
     end
     private_class_method :resolve_align
 
+    __set_data_types_file(__FILE__)
+
     def self.field(name, type, length: nil, count: nil, offset: nil,
                    sequence: false, condition: nil, relative_offset: false,
                    align: false, expect: nil)

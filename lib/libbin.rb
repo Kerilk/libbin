@@ -52,6 +52,27 @@ module LibBin
       subclass.instance_variable_set(:@fields, @fields ? @fields.dup : [])
     end
 
+    # @!visibility private
+    def self.include(*mods)
+      res = super
+      __bump_override_gen
+      res
+    end
+
+    # @!visibility private
+    def self.prepend(*mods)
+      res = super
+      __bump_override_gen
+      res
+    end
+
+    # @!visibility private
+    def self.extend(*mods)
+      res = super
+      __bump_override_gen
+      res
+    end
+
     # Returns the size of the structure
     # @param offset [Integer] position in the stream
     # @param parent [Structure] if given, parent structure
