@@ -317,8 +317,12 @@ module LibBin
       elsif node.is_a?(Hash)
         node.each do |k, v|
           next if v.nil?
-          sub_path = prefix ? "#{prefix}.#{k}" : k.to_s
-          collect_leaves(v, sub_path, include_padding, out)
+          if k.to_s.match?(/\A__anon_\d+\z/) && v.is_a?(DataShape) && v.members.is_a?(Hash)
+            collect_leaves(v.members, prefix, include_padding, out)
+          else
+            sub_path = prefix ? "#{prefix}.#{k}" : k.to_s
+            collect_leaves(v, sub_path, include_padding, out)
+          end
         end
       elsif node.is_a?(DataRange)
         mem = node.respond_to?(:members) ? node.members : nil
@@ -351,8 +355,12 @@ module LibBin
       elsif node.is_a?(Hash)
         node.each do |k, v|
           next if v.nil?
-          sub_path = prefix ? "#{prefix}.#{k}" : k.to_s
-          collect_table_rows(v, sub_path, depth + 1, max_depth, collapse_arrays, out)
+          if k.to_s.match?(/\A__anon_\d+\z/) && v.is_a?(DataShape) && v.members.is_a?(Hash)
+            collect_table_rows(v.members, prefix, depth, max_depth, collapse_arrays, out)
+          else
+            sub_path = prefix ? "#{prefix}.#{k}" : k.to_s
+            collect_table_rows(v, sub_path, depth + 1, max_depth, collapse_arrays, out)
+          end
         end
       elsif node.is_a?(DataRange)
         mem = node.respond_to?(:members) ? node.members : nil
@@ -462,11 +470,76 @@ module LibBin
     end
     private_class_method :resolve_align
 
+    FIELD_TYPE_UNSET = Object.new.freeze
+    private_constant :FIELD_TYPE_UNSET
+
+    # @!visibility private
+    def self.__promoted_accessors
+      list = []
+      seen = {}
+      @fields.each do |f|
+        next unless f.name
+        fname = f.name.to_sym
+        if fname.to_s.match?(/\A__(?:anon|union)_\d+\z/) && f.type.is_a?(Class) && f.type < Structure
+          f.type.__promoted_accessors.each do |m|
+            next if seen[m]
+            seen[m] = true
+            list << m
+          end
+        else
+          unless seen[fname]
+            seen[fname] = true
+            list << fname
+          end
+        end
+      end
+      list
+    end
+
+    def self.promote_embedded_accessors(hidden_name, klass)
+      ivar = :"@#{hidden_name}"
+      klass.__promoted_accessors.each do |mname|
+        msetter = :"#{mname}="
+        define_method(mname) do
+          sub = instance_variable_get(ivar)
+          sub.nil? ? nil : sub.public_send(mname)
+        end
+        define_method(msetter) do |val|
+          sub = instance_variable_get(ivar) || instance_variable_set(ivar, klass.new)
+          sub.public_send(msetter, val)
+        end
+      end
+    end
+    private_class_method :promote_embedded_accessors
+
     __set_data_types_file(__FILE__)
 
-    def self.field(name, type, length: nil, count: nil, offset: nil,
+    def self.field(name, type = FIELD_TYPE_UNSET, length: nil, count: nil, offset: nil,
                    sequence: false, condition: nil, relative_offset: false,
                    align: false, expect: nil, null_offset: 0)
+      if type.equal?(FIELD_TYPE_UNSET)
+        if name.is_a?(Class) && name < LibBin::Structure
+          type = name
+          name = nil
+        else
+          raise ArgumentError, "wrong number of arguments (given 1, expected 2)"
+        end
+      end
+
+      if name.nil? && type.is_a?(Class) && type < LibBin::Structure
+        if count || length
+          raise ArgumentError, "anonymous embedded structure/union cannot have count or length"
+        end
+        hidden = (type <= LibBin::Union) ? :"__union_#{@fields.length}" : :"__anon_#{@fields.length}"
+        align = resolve_align(type, align)
+        @fields.push(Field::new(hidden, type, nil, nil, offset, sequence,
+                                condition, relative_offset, align, expect,
+                                null_offset))
+        attr_accessor hidden
+        promote_embedded_accessors(hidden, type)
+        return self
+      end
+
       align = resolve_align(type, align)
       @fields.push(Field::new(name, type, length, count, offset, sequence,
                               condition, relative_offset, align, expect,
@@ -1435,38 +1508,44 @@ module LibBin
                  expect: expect, null_offset: null_offset)
     end
 
-    # Define a union field (when +name+ is given) or an anonymous inline union (when +name+ is nil).
+    # Define an inline sub-structure field (when +name_or_klass+ is a Symbol/String),
+    # or an anonymous embedded structure (when +name_or_klass+ is +nil+ or a {Structure} class).
     # @return self
-    def self.union(name = nil, length: nil, count: nil, offset: nil, sequence: false, condition: nil,
-                   relative_offset: false, align: false, expect: nil, null_offset: 0, &block)
-      klass = Class.new(LibBin::Union, &block)
-      if name
-        self.field(name, klass, length: length, count: count, offset: offset,
-                   sequence: sequence, condition: condition,
-                   relative_offset: relative_offset, align: align,
-                   expect: expect, null_offset: null_offset)
+    def self.struct(name_or_klass = nil, length: nil, count: nil, offset: nil, sequence: false, condition: nil,
+                    relative_offset: false, align: false, expect: nil, null_offset: 0, &block)
+      if block
+        name = name_or_klass
+        klass = Class.new(LibBin::Structure, &block)
+      elsif name_or_klass.is_a?(Class) && name_or_klass < LibBin::Structure
+        name = nil
+        klass = name_or_klass
       else
-        hidden = :"__union_#{@fields.length}"
-        self.field(hidden, klass, length: length, count: count, offset: offset,
-                   sequence: sequence, condition: condition,
-                   relative_offset: relative_offset, align: align,
-                   expect: expect, null_offset: null_offset)
-        ivar = :"@#{hidden}"
-        klass.fields.each do |mf|
-          next unless mf.name
-          mname = mf.name.to_sym
-          msetter = :"#{mname}="
-          define_method(mname) do
-            u = instance_variable_get(ivar) || instance_variable_set(ivar, klass.new)
-            u.public_send(mname)
-          end
-          define_method(msetter) do |val|
-            u = instance_variable_get(ivar) || instance_variable_set(ivar, klass.new)
-            u.public_send(msetter, val)
-          end
-        end
-        self
+        raise ArgumentError, "struct requires a block or a LibBin::Structure subclass"
       end
+      self.field(name, klass, length: length, count: count, offset: offset,
+                 sequence: sequence, condition: condition,
+                 relative_offset: relative_offset, align: align,
+                 expect: expect, null_offset: null_offset)
+    end
+
+    # Define a union field (when +name_or_klass+ is a Symbol/String),
+    # or an anonymous embedded union (when +name_or_klass+ is +nil+ or a {Union} class).
+    # @return self
+    def self.union(name_or_klass = nil, length: nil, count: nil, offset: nil, sequence: false, condition: nil,
+                   relative_offset: false, align: false, expect: nil, null_offset: 0, &block)
+      if block
+        name = name_or_klass
+        klass = Class.new(LibBin::Union, &block)
+      elsif name_or_klass.is_a?(Class) && name_or_klass <= LibBin::Union
+        name = nil
+        klass = name_or_klass
+      else
+        raise ArgumentError, "union requires a block or a LibBin::Union subclass"
+      end
+      self.field(name, klass, length: length, count: count, offset: offset,
+                 sequence: sequence, condition: condition,
+                 relative_offset: relative_offset, align: align,
+                 expect: expect, null_offset: null_offset)
     end
 
     # Create a new field of a type inheriting from {Bitfield} and name +name+.
@@ -1542,11 +1621,45 @@ module LibBin
       end
     end
 
-    # Define a union member sharing offset 0.
-    def self.field(name, type, length: nil, count: nil, offset: nil,
+    # Define a union member sharing offset 0 (or embed an anonymous {Structure}/{Union} when +name+ is nil).
+    def self.field(name, type = FIELD_TYPE_UNSET, length: nil, count: nil, offset: nil,
                    sequence: false, condition: nil, relative_offset: false,
                    align: false, expect: nil, null_offset: 0)
-      raise ArgumentError, "Union members cannot be anonymous" if name.nil?
+      if type.equal?(FIELD_TYPE_UNSET)
+        if name.is_a?(Class) && name < LibBin::Structure
+          type = name
+          name = nil
+        else
+          raise ArgumentError, "wrong number of arguments (given 1, expected 2)"
+        end
+      end
+
+      if name.nil?
+        unless type.is_a?(Class) && type < LibBin::Structure
+          raise ArgumentError, "anonymous Union member must be a LibBin::Structure or LibBin::Union class"
+        end
+        if count || length
+          raise ArgumentError, "anonymous embedded structure/union cannot have count or length"
+        end
+        hidden = :"__anon_#{@fields.length}"
+        self.field(hidden, type, offset: offset, sequence: sequence,
+                   condition: condition, relative_offset: relative_offset,
+                   align: align, expect: expect, null_offset: null_offset)
+        type.__promoted_accessors.each do |mname|
+          msetter = :"#{mname}="
+          define_method(mname) do
+            send(hidden).public_send(mname)
+          end
+          define_method(msetter) do |val|
+            sub = send(hidden)
+            sub.public_send(msetter, val)
+            send(:"#{hidden}=", sub)
+            val
+          end
+        end
+        return self
+      end
+
       align = resolve_align(type, align)
       f = Field::new(name, type, length, count, offset, sequence,
                      condition, relative_offset, align, expect, null_offset)
@@ -1584,6 +1697,28 @@ module LibBin
       alias register_field field
     end
 
+    # Build a sample instance with nested non-conditional structures populated for static sizing.
+    def self.sample_instance(klass)
+      inst = klass.new
+      klass.fields.each do |fld|
+        next unless fld.name && fld.condition.nil?
+        ft = fld.type
+        if ft.is_a?(Class) && ft <= Union
+          cnt = fld.count.is_a?(Integer) ? fld.count : nil
+          len = fld.length.is_a?(Integer) ? fld.length : nil
+          val = cnt ? Array.new(cnt) { ft.new } : (len ? Array.new(len) { ft.new } : ft.new)
+          inst.public_send(:"#{fld.name}=", val)
+        elsif ft.is_a?(Class) && ft < Structure
+          cnt = fld.count.is_a?(Integer) ? fld.count : nil
+          len = fld.length.is_a?(Integer) ? fld.length : nil
+          val = cnt ? Array.new(cnt) { sample_instance(ft) } : (len ? Array.new(len) { sample_instance(ft) } : sample_instance(ft))
+          inst.public_send(:"#{fld.name}=", val)
+        end
+      end
+      inst
+    end
+    private_class_method :sample_instance
+
     # Compute the byte size of one field inside the union.
     def self.field_byte_size(f)
       t = f.type
@@ -1595,7 +1730,7 @@ module LibBin
         if t.is_a?(Class) && t <= Union
           f.length ? t.union_size * Integer(f.length) : t.union_size
         elsif t.is_a?(Class) && t <= Structure
-          base = t.new.__size
+          base = sample_instance(t).__size
           f.length ? base * Integer(f.length) : base
         else
           t.size(nil, 0, nil, nil, f.length)
