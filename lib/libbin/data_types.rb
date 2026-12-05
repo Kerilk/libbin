@@ -69,8 +69,12 @@ module LibBin
 
     # Add method readers for members
     def method_missing(m, *arg, &block)
-      return @members[m] if @members && @members[m]
+      return @members[m] if @members && @members.key?(m)
       super
+    end
+
+    def respond_to_missing?(m, include_private = false)
+      (@members && @members.key?(m)) || super
     end
 
     # @overload initialize(min, max)
@@ -151,9 +155,7 @@ module LibBin
     #   an eexception is raised. If a proc the proc resulted must be truthy. If
     #   not, the object will be tested for equality.
     # @return self
-    def self.field(name, type, length: nil, count: nil, offset: nil,
-                   sequence: false, condition: nil, relative_offset: false,
-                   align: false, expect: nil)
+    def self.resolve_align(type, align)
       if type.respond_to?(:always_align) && type.always_align
         al = type.align
         if align.kind_of?(Integer)
@@ -169,9 +171,19 @@ module LibBin
         else
           raise "alignment is unsupported for dynamic types"
         end
-      else
-        raise "alignement must be a power of 2" if align && (align - 1) & align != 0
+      elsif align
+        if !align.kind_of?(Integer) || align <= 0 || (align - 1) & align != 0
+          raise "alignment must be a power of 2"
+        end
       end
+      align
+    end
+    private_class_method :resolve_align
+
+    def self.field(name, type, length: nil, count: nil, offset: nil,
+                   sequence: false, condition: nil, relative_offset: false,
+                   align: false, expect: nil)
+      align = resolve_align(type, align)
       @fields.push(Field::new(name, type, length, count, offset, sequence,
                               condition, relative_offset, align, expect))
       attr_accessor name
@@ -264,18 +276,13 @@ module LibBin
     #     @return self
     #
     def self.define_scalar_constructor(klassname, name, mapped_type, description)
-      eval <<EOF
-    def self.#{name}(name, length: nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil)
-      if align == true
-        align = #{klassname}.align
-      else
-        raise "alignement must be a power of 2" if align && (align - 1) & align != 0
+      klass = const_get(klassname)
+      define_singleton_method(name) do |field_name, length: nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil|
+        align = resolve_align(klass, align)
+        @fields.push(Field::new(field_name, klass, length, count, offset, sequence, condition, relative_offset, align, expect))
+        attr_accessor field_name
+        self
       end
-      @fields.push(Field::new(name, #{klassname}, length, count, offset, sequence, condition, relative_offset, align, expect))
-      attr_accessor name
-      self
-    end
-EOF
     end
     private_class_method :define_scalar_constructor
 
@@ -288,13 +295,13 @@ EOF
     define_scalar_constructor "UInt16", :uint16, :uint16_t, "An unsigned 16 bit integer"
     define_scalar_constructor "UInt16_LE", :uint16_le, :uint16_t, "An unsigned little endian 16 bit integer"
     define_scalar_constructor "UInt16_BE", :uint16_be, :uint16_t, "An unsigned big endian 16 bit integer"
-    define_scalar_constructor "Int32", :int32, :int32_t, "A signed little endian 32 bit integer"
+    define_scalar_constructor "Int32", :int32, :int32_t, "A signed 32 bit integer"
     define_scalar_constructor "Int32_LE", :int32_le, :int32_t, "A signed little endian 32 bit integer"
     define_scalar_constructor "Int32_BE", :int32_be, :int32_t, "A signed big endian 32 bit integer"
     define_scalar_constructor "UInt32", :uint32, :uint32_t, "An unsigned 32 bit integer"
     define_scalar_constructor "UInt32_LE", :uint32_le, :uint32_t, "An unsigned little endian 32 bit integer"
     define_scalar_constructor "UInt32_BE", :uint32_be, :uint32_t, "An unsigned big endian 32 bit integer"
-    define_scalar_constructor "Int64", :int64, :int64_t, "A signed little endian 64 bit integer"
+    define_scalar_constructor "Int64", :int64, :int64_t, "A signed 64 bit integer"
     define_scalar_constructor "Int64_LE", :int64_le, :int64_t, "A signed little endian 64 bit integer"
     define_scalar_constructor "Int64_BE", :int64_be, :int64_t, "A signed big endian 64 bit integer"
     define_scalar_constructor "UInt64", :uint64, :uint64_t, "An unsigned 64 bit integer"
@@ -321,11 +328,7 @@ EOF
     # Create a new field of type {Str} and name +name+. See {field} for options.
     # @return self
     def self.string(field, length = nil, count: nil, offset: nil, sequence: false, condition: nil, relative_offset: false, align: false, expect: nil)
-      if align == true
-        align = Str.align
-      else
-        raise "alignement must be a power of 2" if align && (align - 1) & align != 0
-      end
+      align = resolve_align(Str, align)
       @fields.push(Field::new(field, Str, length, count, offset, sequence, condition, relative_offset, align, expect))
       attr_accessor field
       self
@@ -346,14 +349,17 @@ EOF
         def set_type_size(sz, signed = true, big = nil)
           tname = "#{signed ? "" : "U"}Int#{sz}"
           tname << (big ? "_BE" : "_LE") unless big.nil?
-          t = eval tname
-          raise "unsupported bitfield type #{tname}" unless t
+          begin
+            t = Structure.const_get(tname)
+          rescue NameError
+            raise "unsupported enum type #{tname}"
+          end
           @type = t
           @signed = signed
           return sz
         end
 
-        # Get the underlying type size in bits
+        # Get the underlying type size in bytes
         def type_size
           @type.size
         end
@@ -369,6 +375,7 @@ EOF
         # @!visibility private
         def inherited(subclass)
           subclass.instance_variable_set(:@type, Int32)
+          subclass.instance_variable_set(:@signed, true)
         end
       end
 
@@ -484,19 +491,7 @@ EOF
         c.set_type_size(size, signed, big)
         c.set_map(map)
       end
-      if klass.always_align
-        al = klass.align
-        if align.kind_of?(Integer)
-          align = align >= al ? align : al
-        else
-          align = al
-        end
-      end
-      if align == true
-        align = klass.align
-      else
-        raise "alignement must be a power of 2" if align && (align - 1) & align != 0
-      end
+      align = resolve_align(klass, align)
       @fields.push(Field::new(name, klass, length, count, offset, sequence, condition, relative_offset, align, expect))
       attr_accessor name
       self
@@ -518,8 +513,11 @@ EOF
         def set_type_size(sz, signed = false, big = nil)
           tname = "#{signed ? "" : "U"}Int#{sz}"
           tname << (big ? "_BE" : "_LE") unless big.nil?
-          t = eval tname
-          raise "unsupported bitfield type #{tname}" unless t
+          begin
+            t = Structure.const_get(tname)
+          rescue NameError
+            raise "unsupported bitfield type #{tname}"
+          end
           @type = t
           @signed = signed
           return sz
@@ -548,19 +546,20 @@ EOF
         # @!visibility private
         def inherited(subclass)
           subclass.instance_variable_set(:@type, UInt32)
+          subclass.instance_variable_set(:@signed, false)
         end
       end
 
       # Unused bits of underlying value
-      attr_accessor :__remainder
+      attr_reader :__remainder
 
       # set only the unused bits of the underlying value
       def __remainder=(v) # only keep relevant bits of the remainder
         if v != 0
           num_bits = self.class.type.size * 8
-          num_used_bits = self.class.map.value.collect { |v, _, _| v }.select { |v| v > 0 }.sum(:+)
+          num_used_bits = self.class.map.values.collect { |bits, _, _| bits }.select { |bits| bits > 0 }.sum
           if num_used_bits < num_bits
-            v &= ((( 1 << (num_bits - num_used_bits)) - 1) << num_used_bits)
+            v &= (((1 << (num_bits - num_used_bits)) - 1) << num_used_bits)
           else
             v = 0
           end
@@ -575,16 +574,18 @@ EOF
 
       # @!visibility private
       def __set_value(val)
+        num_bits = self.class.type.size * 8
+        uval = val & ((1 << num_bits) - 1)
         base = 0
         self.class.map.each { |k, (v, _, s)|
           next if v <= 0
-          tmp = (val >> base) & ((1 << v) - 1)
-          val ^= tmp << base #remove bits from val
+          tmp = (uval >> base) & ((1 << v) - 1)
+          uval ^= tmp << base # remove bits from uval
           tmp -= (1 << v) if self.class.signed && tmp >= (1 << (v - 1))
           send(s, tmp)
           base += v
         }
-        @__remainder = val
+        @__remainder = uval
       end
 
       # @!visibility private
@@ -596,7 +597,12 @@ EOF
           val |= ((send(g) & ((1 << v) - 1)) << base)
           base += v
         }
-        val | @__remainder
+        val |= @__remainder
+        if self.class.signed
+          num_bits = self.class.type.size * 8
+          val -= (1 << num_bits) if val >= (1 << (num_bits - 1))
+        end
+        val
       end
 
       # Returns the underlying type +always_align+ property
@@ -707,19 +713,7 @@ EOF
         c.set_type_size(size, signed, big)
         c.set_map(map)
       end
-      if klass.always_align
-        al = klass.align
-        if align.kind_of?(Integer)
-          align = align >= al ? align : al
-        else
-          align = al
-        end
-      end
-      if align == true
-        align = klass.align
-      else
-        raise "alignement must be a power of 2" if align && (align - 1) & align != 0
-      end
+      align = resolve_align(klass, align)
       @fields.push(Field::new(name, klass, length, count, offset, sequence, condition, relative_offset, align, expect))
       attr_accessor name
       self
