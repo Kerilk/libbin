@@ -555,6 +555,17 @@ static VALUE cStr_shape(int argc, VALUE* argv, VALUE self) {
   }
 }
 
+static inline VALUE libbin_io_read_ruby_str(libbin_io_t *bio, long l, VALUE length) {
+  VALUE str = rb_funcall(bio->io, id_read, 1, length);
+  if (NIL_P(str) || RSTRING_LEN(str) < l)
+    rb_raise(eLibBinEOFError,
+      "could not read enough data: got %ld needed %zu",
+      NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
+  if (bio->non_seekable)
+    bio->pos += (ptrdiff_t)l;
+  return str;
+}
+
 static VALUE cStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   (void)input_big;
   if (NIL_P(length))
@@ -562,16 +573,8 @@ static VALUE cStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   long l = NUM2LONG(length);
   if (l < 0)
     rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
-  if (bio->kind == LIBBIN_IO_GENERIC) {
-    VALUE str = rb_funcall(bio->io, id_read, 1, length);
-    if (NIL_P(str) || RSTRING_LEN(str) < l)
-      rb_raise(eLibBinEOFError,
-        "could not read enough data: got %ld needed %zu",
-        NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
-    if (bio->non_seekable)
-      bio->pos += (ptrdiff_t)l;
-    return str;
-  }
+  if (bio->kind == LIBBIN_IO_GENERIC)
+    return libbin_io_read_ruby_str(bio, l, length);
   VALUE guard = Qnil;
   const char *src = libbin_io_read_bytes(bio, (size_t)l, &guard);
   VALUE res = rb_str_new(src, l);
@@ -745,13 +748,7 @@ static VALUE cZStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   if (l < 0)
     rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
   if (bio->kind == LIBBIN_IO_GENERIC) {
-    VALUE str = rb_funcall(bio->io, id_read, 1, length);
-    if (NIL_P(str) || RSTRING_LEN(str) < l)
-      rb_raise(eLibBinEOFError,
-        "could not read enough data: got %ld needed %zu",
-        NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
-    if (bio->non_seekable)
-      bio->pos += (ptrdiff_t)l;
+    VALUE str = libbin_io_read_ruby_str(bio, l, length);
     const char *ptr = RSTRING_PTR(str);
     const char *nul = (const char *)memchr(ptr, '\0', (size_t)l);
     if (nul)

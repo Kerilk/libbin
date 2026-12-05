@@ -1,7 +1,4 @@
-[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
-require 'minitest/autorun'
-require 'libbin'
-require 'stringio'
+require_relative 'helper'
 
 class LibBinRubyFixesTest < Minitest::Test
   def test_bitfield_remainder_setter

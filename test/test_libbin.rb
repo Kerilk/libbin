@@ -1,7 +1,4 @@
-[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
-require 'minitest/autorun'
-require 'libbin'
-require 'stringio'
+require_relative 'helper'
 require_relative './example'
 
 def bin_path(filename)
@@ -588,8 +585,7 @@ class LibBinTest < Minitest::Test
       field :header, h
       field :body, b
     end
-    begin
-      LibBin.output = nil
+    silence_output do
       [false, true].each { |big|
         open_bin("test_size_#{SUFFIX[big]}.bin") do |f|
           assert_raises {
@@ -602,8 +598,6 @@ class LibBinTest < Minitest::Test
           }
         end
       }
-    ensure
-      LibBin.output = $stderr
     end
   end
 
@@ -620,8 +614,7 @@ class LibBinTest < Minitest::Test
       field :header, h
       field :body, b
     end
-    begin
-      LibBin.output = nil
+    silence_output do
       [false, true].each { |big|
         open_bin("test_size_#{SUFFIX[big]}.bin") do |f|
           struct = s::load(f, big)
@@ -632,8 +625,6 @@ class LibBinTest < Minitest::Test
           }
         end
       }
-    ensure
-      LibBin.output = $stderr
     end
   end
 

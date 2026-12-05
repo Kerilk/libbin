@@ -1,30 +1,6 @@
-[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
-require 'minitest/autorun'
-require 'libbin'
-require 'stringio'
+require_relative 'helper'
 
 class LibBinFastPathsTest < Minitest::Test
-  def silence_output
-    old = LibBin.output
-    LibBin.output = nil
-    yield
-  ensure
-    LibBin.output = old
-  end
-
-  def with_silenced_experimental_warning
-    if defined?(Warning) && Warning.respond_to?(:[]) && Warning.respond_to?(:[]=)
-      old = Warning[:experimental]
-      Warning[:experimental] = false
-      begin
-        yield
-      ensure
-        Warning[:experimental] = old
-      end
-    else
-      yield
-    end
-  end
 
   def sample_schema
     inner = Class.new(LibBin::Structure) do

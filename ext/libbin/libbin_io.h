@@ -191,6 +191,27 @@ static inline ptrdiff_t libbin_io_tell(libbin_io_t *bio) {
   return NUM2LL(rb_funcall(bio->io, id_tell, 0));
 }
 
+static inline void libbin_io_check_bounds(ptrdiff_t pos, size_t len, size_t cnt) {
+  if (pos < 0 || (size_t)pos > len || cnt > len - (size_t)pos) {
+    long got = (pos >= 0 && (size_t)pos < len) ? (long)(len - (size_t)pos) : 0L;
+    rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
+  }
+}
+
+#ifdef LIBBIN_HAVE_IO_BUFFER
+static inline char *libbin_io_buffer_prepare_write(VALUE io, ptrdiff_t pos, size_t cnt, size_t *out_end) {
+  void *base = NULL;
+  size_t size = 0;
+  rb_io_buffer_get_bytes(io, &base, &size);
+  size_t end_pos = (size_t)pos + cnt;
+  if (!base || end_pos > size)
+    rb_io_buffer_resize(io, end_pos);
+  rb_io_buffer_get_bytes_for_writing(io, &base, &size);
+  *out_end = end_pos;
+  return (char *)base + pos;
+}
+#endif
+
 static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VALUE *guard) {
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     if (cnt == 0) {
@@ -199,10 +220,7 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     }
     VALUE str = bio->buf_str;
     long len = RSTRING_LEN(str);
-    if (bio->pos < 0 || (size_t)bio->pos > (size_t)len || cnt > (size_t)len - (size_t)bio->pos) {
-      long got = (bio->pos >= 0 && bio->pos < len) ? (len - (long)bio->pos) : 0L;
-      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
-    }
+    libbin_io_check_bounds(bio->pos, (size_t)len, cnt);
     const char *ptr = RSTRING_PTR(str) + bio->pos;
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
@@ -218,10 +236,9 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     void *raw_base = NULL;
     size_t size = 0;
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
-    if (!raw_base || bio->pos < 0 || (size_t)bio->pos > size || cnt > size - (size_t)bio->pos) {
-      long got = (raw_base && bio->pos >= 0 && (size_t)bio->pos < size) ? (long)(size - (size_t)bio->pos) : 0L;
-      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
-    }
+    if (!raw_base)
+      rb_raise(eLibBinEOFError, "could not read enough data: got 0 needed %zu", cnt);
+    libbin_io_check_bounds(bio->pos, size, cnt);
     const void *base;
     rb_io_buffer_get_bytes_for_reading(bio->io, &base, &size);
     const char *ptr = (const char *)base + bio->pos;
@@ -247,10 +264,7 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     VALUE str = bio->buf_str;
     long len = RSTRING_LEN(str);
-    if (bio->pos < 0 || (size_t)bio->pos > (size_t)len || cnt > (size_t)len - (size_t)bio->pos) {
-      long got = (bio->pos >= 0 && bio->pos < len) ? (len - (long)bio->pos) : 0L;
-      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
-    }
+    libbin_io_check_bounds(bio->pos, (size_t)len, cnt);
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
     return;
@@ -260,10 +274,9 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
     void *raw_base = NULL;
     size_t size = 0;
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
-    if (!raw_base || bio->pos < 0 || (size_t)bio->pos > size || cnt > size - (size_t)bio->pos) {
-      long got = (raw_base && bio->pos >= 0 && (size_t)bio->pos < size) ? (long)(size - (size_t)bio->pos) : 0L;
-      rb_raise(eLibBinEOFError, "could not read enough data: got %ld needed %zu", got, cnt);
-    }
+    if (!raw_base)
+      rb_raise(eLibBinEOFError, "could not read enough data: got 0 needed %zu", cnt);
+    libbin_io_check_bounds(bio->pos, size, cnt);
     bio->pos += (ptrdiff_t)cnt;
     return;
   }
@@ -323,14 +336,9 @@ static inline void libbin_io_write_bytes(libbin_io_t *bio, const void *src, size
   }
 #ifdef LIBBIN_HAVE_IO_BUFFER
   if (bio->kind == LIBBIN_IO_BUFFER) {
-    void *base = NULL;
-    size_t size = 0;
-    rb_io_buffer_get_bytes(bio->io, &base, &size);
-    size_t end_pos = (size_t)bio->pos + cnt;
-    if (!base || end_pos > size)
-      rb_io_buffer_resize(bio->io, end_pos);
-    rb_io_buffer_get_bytes_for_writing(bio->io, &base, &size);
-    memcpy((char *)base + bio->pos, src, cnt);
+    size_t end_pos = 0;
+    char *dst = libbin_io_buffer_prepare_write(bio->io, bio->pos, cnt, &end_pos);
+    memcpy(dst, src, cnt);
     bio->pos = (ptrdiff_t)end_pos;
     return;
   }
@@ -365,14 +373,9 @@ static inline void libbin_io_write_fill(libbin_io_t *bio, uint8_t fill_byte, siz
   }
 #ifdef LIBBIN_HAVE_IO_BUFFER
   if (bio->kind == LIBBIN_IO_BUFFER) {
-    void *base = NULL;
-    size_t size = 0;
-    rb_io_buffer_get_bytes(bio->io, &base, &size);
-    size_t end_pos = (size_t)bio->pos + cnt;
-    if (!base || end_pos > size)
-      rb_io_buffer_resize(bio->io, end_pos);
-    rb_io_buffer_get_bytes_for_writing(bio->io, &base, &size);
-    memset((char *)base + bio->pos, fill_byte, cnt);
+    size_t end_pos = 0;
+    char *dst = libbin_io_buffer_prepare_write(bio->io, bio->pos, cnt, &end_pos);
+    memset(dst, fill_byte, cnt);
     bio->pos = (ptrdiff_t)end_pos;
     return;
   }

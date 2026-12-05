@@ -1,17 +1,7 @@
-[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
-require 'minitest/autorun'
-require 'libbin'
-require 'stringio'
+require_relative 'helper'
 require 'zlib'
 
 class LibBinDslErgonomicsTest < Minitest::Test
-  def silence_libbin_output
-    prev = LibBin.output
-    LibBin.output = nil
-    yield
-  ensure
-    LibBin.output = prev
-  end
 
   # ---------------------------------------------------------------------------
   # 1. Configurable null_offset sentinel
@@ -211,7 +201,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     r, w = IO.pipe
     w.write([1, 2, 3].pack("V3"))
     w.close
-    silence_libbin_output { assert_raises(IOError) { bad_seek.load(r, false) } }
+    silence_output { assert_raises(IOError) { bad_seek.load(r, false) } }
     r.close
   end
 
@@ -325,7 +315,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       uint32 :b
       stride 4
     end
-    assert_raises(RuntimeError) { silence_libbin_output { bad_stride.load("\x00".b * 8, false) } }
+    assert_raises(RuntimeError) { silence_output { bad_stride.load("\x00".b * 8, false) } }
 
     # Stride validation
     assert_raises(ArgumentError) { Class.new(LibBin::Structure) { stride 0 } }
@@ -684,7 +674,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       uint8 :tag
       choice :val, :tag, { 1 => :uint8 }
     end
-    assert_raises(RuntimeError) { silence_libbin_output { strict.load([9, 1].pack("C2"), false) } }
+    assert_raises(RuntimeError) { silence_output { strict.load([9, 1].pack("C2"), false) } }
 
     # Sequence of choices with offset + nil case must not seek on nil entries
     seq_pkt = Class.new(LibBin::Structure) do
