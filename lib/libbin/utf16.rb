@@ -4,22 +4,27 @@ module LibBin
     # Base class for UTF-16 encoded strings (fixed code-unit length or NUL-terminated).
     class UTF16Base
       class << self
+        # Optional fixed endianness override (+true+ BE, +false+ LE, or +nil+ to follow stream).
         def fixed_big
           nil
         end
 
+        # Whether fixed-length reads strip trailing NUL padding.
         def trim?
           true
         end
 
+        # Whether fields of this type auto-align by default.
         def always_align
           false
         end
 
+        # Preferred alignment in bytes (2).
         def align
           2
         end
 
+        # Return byte size of a fixed-length or NUL-terminated UTF-16 string.
         def size(value = nil, previous_offset = 0, parent = nil, index = nil, length = nil)
           return 2 * validate_length(length) if length
 
@@ -27,6 +32,7 @@ module LibBin
           value.encode(Encoding::UTF_16LE).bytesize + 2
         end
 
+        # Return shape of a UTF-16 string field.
         def shape(value = nil, previous_offset = 0, parent = nil, index = nil, kind = DataShape, length = nil)
           previous_offset ||= 0
           kind ||= DataShape
@@ -39,12 +45,14 @@ module LibBin
           kind.new(previous_offset, previous_offset - 1 + bytes)
         end
 
+        # Load a UTF-16 string from +input+ and return a UTF-8 +String+.
         def load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
           ibig = resolve_big(input_big)
           raw, _terminated = read_raw(input, ibig, parent, length)
           decode_raw(raw, ibig, !length.nil?)
         end
 
+        # Encode +value+ as UTF-16 and write it to +output+.
         def dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
           raise TypeError, "no implicit conversion of #{value.class} into String" unless value.is_a?(String)
 
@@ -58,6 +66,7 @@ module LibBin
           nil
         end
 
+        # Convert a UTF-16 string between endiannesses while copying from +input+ to +output+.
         def convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
           ibig = resolve_big(input_big)
           obig = fixed_big.nil? ? (output_big.nil? ? !ibig : !!output_big) : fixed_big
@@ -139,11 +148,17 @@ module LibBin
       end
     end
 
+    # Stream-endian NUL-trimmed UTF-16 string.
     class UTF16 < UTF16Base; end
+    # Stream-endian untrimmed UTF-16 string.
     class UTF16Raw < UTF16Base; def self.trim?; false; end; end
+    # Little-endian NUL-trimmed UTF-16 string.
     class UTF16_LE < UTF16Base; def self.fixed_big; false; end; end
+    # Little-endian untrimmed UTF-16 string.
     class UTF16_LERaw < UTF16_LE; def self.trim?; false; end; end
+    # Big-endian NUL-trimmed UTF-16 string.
     class UTF16_BE < UTF16Base; def self.fixed_big; true; end; end
+    # Big-endian untrimmed UTF-16 string.
     class UTF16_BERaw < UTF16_BE; def self.trim?; false; end; end
 
     # Create a UTF-16 string field following stream endianness.

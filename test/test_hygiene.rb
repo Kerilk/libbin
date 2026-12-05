@@ -364,6 +364,14 @@ class LibBinHygieneTest < Minitest::Test
     uint16 :count
     uint8  :arr, length: 'count', condition: 'flag == 1'
     zstring :tag, 8
+    enum :kind, { alpha: 1, beta: 2 }, size: 8
+    bitfield :bits, { on: :bool, level: 7 }, size: 8
+  end
+
+  def test_version_constant
+    assert_kind_of(String, LibBin::VERSION)
+    assert(LibBin::VERSION.frozen?)
+    assert_match(/\A\d+\.\d+\.\d+\z/, LibBin::VERSION)
   end
 
   def test_ractor_parallel_load_dump_convert_and_errors
@@ -384,8 +392,9 @@ class LibBinHygieneTest < Minitest::Test
           conv_out = "".b
           LibBinHygieneTest::RactorFreshStruct.convert(raw, conv_out)
 
-          # 2. DSL expressions (length:/condition: shareable procs)
-          dsl_raw = [1, 3].pack(big ? "Cn" : "Cv") + "\x0a\x0b\x0c".b + "hi\x00\x00\x00\x00\x00\x00".b
+          # 2. DSL expressions, Enum, and Bitfield (shareable procs & maps)
+          dsl_raw = [1, 3].pack(big ? "Cn" : "Cv") + "\x0a\x0b\x0c".b +
+                    "hi\x00\x00\x00\x00\x00\x00".b + "\x02\x0b".b
           dsl = LibBinHygieneTest::RactorDslStruct.load(dsl_raw)
 
           # 3. Structured exception inside non-main Ractor with silenced output
@@ -398,12 +407,13 @@ class LibBinHygieneTest < Minitest::Test
             end
           end
 
-          [fresh.a, fresh.b, fresh.c, out == raw, conv_out, dsl.arr, dsl.tag, eof_info]
+          [fresh.a, fresh.b, fresh.c, out == raw, conv_out, dsl.arr, dsl.tag,
+           dsl.kind, dsl.bits.on?, dsl.bits.level, eof_info]
         end
       end
 
       results = ractors.map { |r| r.respond_to?(:value) ? r.value : r.take }
-      results.each_with_index do |(a, b, c, roundtrip_ok, conv_out, arr, tag, eof_info), rid|
+      results.each_with_index do |(a, b, c, roundtrip_ok, conv_out, arr, tag, kind, bits_on, bits_level, eof_info), rid|
         assert_equal(100 + rid, a)
         assert_equal(200 + rid, b)
         assert_equal(300 + rid, c)
@@ -412,6 +422,9 @@ class LibBinHygieneTest < Minitest::Test
         assert_equal([100 + rid, 200 + rid, 300 + rid].pack(opposite_fmt), conv_out)
         assert_equal([10, 11, 12], arr)
         assert_equal("hi", tag)
+        assert_equal(:beta, kind)
+        assert_equal(true, bits_on)
+        assert_equal(5, bits_level)
         assert_equal(["LibBinHygieneTest::RactorFreshStruct", :c, 6], eof_info)
       end
     end

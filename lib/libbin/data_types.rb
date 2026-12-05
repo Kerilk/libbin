@@ -28,38 +28,6 @@ module LibBin
     #     # @return [Boolean] field is a sequence
     #   end
 
-    # Define a new field in the structure
-    # @param name [Symbol, String] the name of the field.
-    # @param type [Class, String, Proc] the type of the field, as a Class, or
-    #   as a String or Proc that will be evaluated in the context of the
-    #   {Structure} instance.
-    # @param length [Integer, String, Proc] if given, consider the field a
-    #   vector of the type. The length is either a constant Integer of a
-    #   String or Proc that will be evaluated in the context of the
-    #   {Structure} instance.
-    # @param count [Integer, String, Proc] if given, consider the field is
-    #   repeated count times. The count is either a constant Integer of a
-    #   String or Proc that will be evaluated in the context of the
-    #   {Structure} instance.
-    # @param offset [integer, String, Proc] if given, the absolute offset in
-    #   the file, or the offset from the parent position, where the field can
-    #   be found. See relative offset. The offset is either a constant
-    #   Integer of a String or Proc that will be evaluated in the context
-    #   of the {Structure} instance.
-    # @param sequence [Boolean] if true, +type+, +length+, +offset+, and
-    #   +condition+ are evaluated for each repetition.
-    # @param condition [String, Proc] if given, the field, or repetition of the
-    #   field can be conditionally present. The condition will be evaluated in
-    #   the context of the {Structure} instance.
-    # @param relative_offset [Boolean] consider the +offset+ relative to the
-    #   field +parent+.
-    # @param align [Boolean,Integer] if given, align the field. If given as an
-    #   Integer it must be a power of 2. Else the field is aligned to the
-    #   field's type preferred alignment.
-    # @param expect [Proc, Object] if given, the field value must validate or
-    #   an exception is raised. If a proc the result must be truthy. If
-    #   not, the object will be tested for equality.
-    # @return self
     def self.resolve_align(type, align)
       if type.respond_to?(:always_align) && type.always_align
         al = type.align
@@ -122,6 +90,25 @@ module LibBin
     # so `is_default_accessor_method` recognizes default C ivar fast-path accessors.
     __set_data_types_file(__FILE__)
 
+    # Define a new field in the structure (or embed an anonymous {Structure}/{Union}
+    # when given a single class argument).
+    # @param name [Symbol, String, Class, nil] field name, or embedded class
+    # @param type [Class, String, Proc] the type of the field, as a Class, or
+    #   as a String or Proc that will be evaluated in the context of the
+    #   {Structure} instance.
+    # @param length [Integer, String, Proc] if given, consider the field a
+    #   vector of the type.
+    # @param count [Integer, String, Proc] if given, consider the field repeated
+    #   +count+ times.
+    # @param offset [Integer, String, Proc] stream offset (absolute, or relative to +parent+).
+    # @param sequence [Boolean] if true, +type+, +length+, +offset+, and
+    #   +condition+ are evaluated for each repetition.
+    # @param condition [String, Proc] predicate controlling field presence.
+    # @param relative_offset [Boolean] consider +offset+ relative to +parent+.
+    # @param align [Boolean, Integer] alignment requirement (power of 2, or +true+ for type alignment).
+    # @param expect [Proc, Object] validator proc or expected equality value.
+    # @param null_offset [Integer, false, nil] offset sentinel treated as absent (default +0+).
+    # @return self
     def self.field(name, type = FIELD_TYPE_UNSET, length: nil, count: nil, offset: nil,
                    sequence: false, condition: nil, relative_offset: false,
                    align: false, expect: nil, null_offset: 0)
@@ -354,7 +341,7 @@ module LibBin
     CHOICE_UNSET = Object.new.freeze
     private_constant :CHOICE_UNSET
 
-    # Shorthand symbol mapping for built-in types used by {#choice} and {#resolve_type}.
+    # Shorthand symbol mapping for built-in types used by {choice} and {resolve_type}.
     TYPE_MAP = {
       int8: Int8, uint8: UInt8,
       int16: Int16, int16_le: Int16_LE, int16_be: Int16_BE,

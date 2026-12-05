@@ -49,11 +49,10 @@ class MOT2File < LibBin::Structure
     int8 :animation_track
     int8 :format
     int16 :num_keys
-    # field is aligned on it's size byte boundary
+    # field is aligned on its size byte boundary
     uint32 :offset, align: true
     
-    # The previous field is also a union. LibBin does not support these for now,
-    # but getting around the problem is not particularly difficult:
+    # Custom Ruby accessors can reinterpret a field (or declare an overlaid `union`):
     def value
       [offset].pack("L").unpack("F").first
     end
