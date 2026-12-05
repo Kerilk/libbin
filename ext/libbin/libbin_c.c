@@ -54,13 +54,15 @@ static VALUE cField_alloc(VALUE self) {
 }
 
 static ID id_gsub;
+static ID id_eval;
+static VALUE rb_field_eval_binding;
 
-static inline VALUE cField_preprocess_expression(VALUE self, VALUE expression) {
+static inline VALUE cField_preprocess_expression(VALUE expression) {
   if (T_STRING == TYPE(expression)) {
     VALUE proc = rb_str_new_cstr("proc {");
     rb_str_buf_append(proc, rb_funcall(rb_funcall(expression, id_gsub, 2, rb_re_dot_dot, rb_str___parent), id_gsub, 2, rb_str_backslash, rb_str_dot));
     rb_str_cat_cstr(proc, "}");
-    return rb_obj_instance_eval(1, &proc, self);
+    return rb_funcall(rb_mKernel, id_eval, 2, proc, rb_field_eval_binding);
   } else
     return expression;
 }
@@ -89,12 +91,12 @@ static VALUE cField_initialize(
   tmp = rb_str_dup(rb_obj_as_string(name));
   data->getter = rb_intern_str(tmp);
   data->setter = rb_intern_str(rb_str_cat(tmp, "=", 1));
-  data->type = cField_preprocess_expression(self, type);
-  data->length = cField_preprocess_expression(self, length);
-  data->count = cField_preprocess_expression(self, count);
-  data->offset = cField_preprocess_expression(self, offset);
+  data->type = cField_preprocess_expression(type);
+  data->length = cField_preprocess_expression(length);
+  data->count = cField_preprocess_expression(count);
+  data->offset = cField_preprocess_expression(offset);
   data->sequence = sequence;
-  data->condition = cField_preprocess_expression(self, condition);
+  data->condition = cField_preprocess_expression(condition);
   data->relative_offset = relative_offset;
   data->align = align;
   data->expect = expect;
@@ -1897,6 +1899,11 @@ static VALUE half_to_string_p(VALUE self, VALUE number, VALUE pack_str) {
 
 static void define_cField(void) {
   id_gsub = rb_intern("gsub");
+  id_eval = rb_intern("eval");
+
+  rb_field_eval_binding = rb_eval_string(
+    "module LibBin; class Structure; lambda { binding }.call; end; end");
+  rb_gc_register_mark_object(rb_field_eval_binding);
 
   rb_re_dot_dot = rb_obj_freeze(rb_reg_new_str(rb_str_new_cstr("(?<![\\w.])\\.\\.(?=[\\\\.]|$)"), 0));
   rb_gc_register_mark_object(rb_re_dot_dot);

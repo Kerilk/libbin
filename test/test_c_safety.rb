@@ -237,4 +237,42 @@ class LibBinCSafetyTest < Minitest::Test
       assert_raises(RangeError) { LibBin::Structure::UInt8.dump(v, StringIO.new.binmode) }
     end
   end
+
+  def test_string_expressions_not_shadowed_by_field_helper_locals
+    # Field names matching Structure.field / scalar helper parameter names
+    # (count, length, offset, type, condition, align, name, size, etc.)
+    # must resolve to the structure's field readers rather than helper locals.
+    klass = Class.new(LibBin::Structure) do
+      uint8 :count
+      uint8 :length
+      uint8 :offset
+      uint8 :type
+      uint8 :condition
+      uint8 :align
+      uint8 :by_count, length: 'count'
+      uint8 :by_length, count: 'length'
+      field :dynamic_type, 'type == 1 ? UInt16 : UInt8', condition: 'condition != 0'
+      uint8 :at_offset, offset: 'offset', condition: 'align > 0'
+    end
+
+    # Bytes: count=2, length=3, offset=15, type=1, condition=1, align=1,
+    #        by_count=[10, 20], by_length=[30, 40, 50],
+    #        dynamic_type=0x1234 (2 bytes at offsets 11..12),
+    #        2 pad bytes (13..14), at_offset=99 (at offset 15)
+    raw = [2, 3, 15, 1, 1, 1, 10, 20, 30, 40, 50].pack("C*") +
+          [0x1234].pack("v") + "\x00\x00".b + [99].pack("C")
+    s = klass.load(StringIO.new(raw, "rb"), false)
+
+    assert_equal(2, s.count)
+    assert_equal(3, s.length)
+    assert_equal(15, s.offset)
+    assert_equal([10, 20], s.by_count)
+    assert_equal([30, 40, 50], s.by_length)
+    assert_equal(0x1234, s.dynamic_type)
+    assert_equal(99, s.at_offset)
+
+    out = StringIO.new("".b, "wb")
+    klass.dump(s, out, false)
+    assert_equal(raw, out.string)
+  end
 end
