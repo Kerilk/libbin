@@ -985,6 +985,34 @@ class LibBinTest < Minitest::Test
     }
   end
 
+  def test_inactive_condition_skips_offset_and_align
+    # Inactive conditional fields (both static and sequence) must not evaluate
+    # offset or seek/align the stream (e.g., union float bits > 2^31-1 on Windows LLP64).
+    c = Class::new(LibBin::Structure) do
+      uint8 :flag
+      uint32 :skipped_static, condition: 'flag == 1', offset: proc { raise "should not evaluate offset" }
+      uint32 :skipped_aligned, condition: 'flag == 1', align: true
+      uint8 :next_byte
+      uint32 :offsets, length: 2
+      uint16 :items, count: 2, sequence: true,
+             condition: '__iterator == 1',
+             offset: proc { offsets[__iterator] }
+    end
+
+    # offsets[0] is 0xbf800000 (-1.0f, > LONG_MAX on 64-bit Windows); offsets[1] is 10
+    raw = [0, 0x55, 0xbf800000, 10, 0x1234].pack("CCV2v")
+    s = c::load(StringIO.new(raw), false)
+    assert_equal(0, s.flag)
+    assert_nil(s.skipped_static)
+    assert_nil(s.skipped_aligned)
+    assert_equal(0x55, s.next_byte)
+    assert_equal([nil, 0x1234], s.items)
+
+    out = new_stringio
+    c::dump(s, out, false)
+    assert_equal(raw, out.string)
+  end
+
   def test_example
     [true, false].each { |big|
       open_bin("motion_#{SUFFIX[big]}.bin") do |f|
