@@ -2,3 +2,15 @@ doc
 .yardoc
 *.sw*
 *.gem
+pkg/
+ext/libbin/Makefile
+ext/libbin/mkmf.log
+ext/libbin/*.o
+ext/libbin/*.so
+ext/libbin/*.bundle
+ext/libbin/*.dll
+ext/libbin/*.lib
+ext/libbin/*.def
+ext/libbin/*.exp
+ext/libbin/*.pdb
+
