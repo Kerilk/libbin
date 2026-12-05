@@ -459,11 +459,11 @@ module LibBin
         if type.respond_to?(:align)
           align = type.align
         else
-          raise "alignment is unsupported for dynamic types"
+          raise LibBin::AlignmentError, "alignment is unsupported for dynamic types"
         end
       elsif align
         if !align.kind_of?(Integer) || align <= 0 || (align - 1) & align != 0
-          raise "alignment must be a power of 2"
+          raise LibBin::AlignmentError, "alignment must be a power of 2"
         end
       end
       align
@@ -532,18 +532,18 @@ module LibBin
         end
         hidden = (type <= LibBin::Union) ? :"__union_#{@fields.length}" : :"__anon_#{@fields.length}"
         align = resolve_align(type, align)
-        @fields.push(Field::new(hidden, type, nil, nil, offset, sequence,
-                                condition, relative_offset, align, expect,
-                                null_offset))
+        set_fields_array(@fields + [Field::new(hidden, type, nil, nil, offset, sequence,
+                                               condition, relative_offset, align, expect,
+                                               null_offset)])
         attr_accessor hidden
         promote_embedded_accessors(hidden, type)
         return self
       end
 
       align = resolve_align(type, align)
-      @fields.push(Field::new(name, type, length, count, offset, sequence,
-                              condition, relative_offset, align, expect,
-                              null_offset))
+      set_fields_array(@fields + [Field::new(name, type, length, count, offset, sequence,
+                                             condition, relative_offset, align, expect,
+                                             null_offset)])
       if name
         attr_accessor name
       else
@@ -745,7 +745,7 @@ module LibBin
     # @return self
     def self.align_to(alignment, fill: 0, condition: nil)
       unless alignment.kind_of?(Integer) && alignment > 0 && (alignment - 1) & alignment == 0
-        raise "alignment must be a power of 2"
+        raise LibBin::AlignmentError, "alignment must be a power of 2"
       end
       klass = Structure.send(:align_class_for_fill, fill)
       self.field(nil, klass, length: alignment, condition: condition)
@@ -1464,7 +1464,7 @@ module LibBin
           elsif !resolved_default.equal?(CHOICE_UNSET)
             resolved_default
           else
-            raise "no matching choice case for #{name}: #{tv.inspect}"
+            raise LibBin::Error, "no matching choice case for #{name}: #{tv.inspect}"
           end
         end
       end
@@ -1476,7 +1476,7 @@ module LibBin
       resolved_align =
         if align == true
           non_nil = all_types.compact
-          raise "alignment is unsupported for dynamic types" if non_nil.empty? || !non_nil.all? { |t| t.respond_to?(:align) }
+          raise LibBin::AlignmentError, "alignment is unsupported for dynamic types" if non_nil.empty? || !non_nil.all? { |t| t.respond_to?(:align) }
           m = non_nil.map(&:align).max || 0
           m > 0 ? m : false
         else
@@ -1663,7 +1663,7 @@ module LibBin
       align = resolve_align(type, align)
       f = Field::new(name, type, length, count, offset, sequence,
                      condition, relative_offset, align, expect, null_offset)
-      @fields.push(f)
+      set_fields_array(@fields + [f])
       @union_size = nil
 
       mname = name.to_sym
@@ -1744,7 +1744,10 @@ module LibBin
     # Maximum byte size across all union members.
     # @return [Integer]
     def self.union_size
-      @union_size ||= (@fields.empty? ? 0 : @fields.map { |f| field_byte_size(f) }.max)
+      return @union_size if defined?(@union_size) && @union_size
+      sz = @fields.empty? ? 0 : @fields.map { |f| field_byte_size(f) }.max
+      @union_size = sz if !defined?(Ractor) || Ractor.current == Ractor.main
+      sz
     end
 
     # Return the size of the union (or vector of unions).

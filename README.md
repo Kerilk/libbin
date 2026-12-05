@@ -437,3 +437,19 @@ puts shape.to_table(max_depth: 2, collapse_arrays: true)
 # 0x000c  0x000f     4  <GAP>
 # Total: 16 bytes | Gaps: 1 (4 bytes) | Overlaps: 0
 ```
+
+### Structured Exceptions & Concurrency (`LibBin::Error`, Fiber / Ractor Safety)
+
+`LibBin` raises structured subclasses of `LibBin::Error < RuntimeError` (`LibBin::EOFError`, `LibBin::ValidationError`, `LibBin::AlignmentError`) carrying `#structure`, `#field`, `#offset`, and `#index` of the innermost failing frame. `LibBin.big` and `LibBin.output` are Fiber-local (scoped cleanly via `LibBin.with_endian` / `LibBin.with_output`), and the C extension supports Ruby GC compaction and parallel `Ractor` execution:
+
+```ruby
+LibBin.with_endian(false) do
+  LibBin.with_output(nil) do # silence frame trace output if handling programmatically
+    begin
+      Chunk.load("\x01\x00".b)
+    rescue LibBin::EOFError => e
+      warn "#{e.structure}##{e.field} at offset=#{e.offset} (index=#{e.index.inspect}): #{e.message}"
+    end
+  end
+end
+```

@@ -37,7 +37,7 @@ static VALUE cScalar_singleton_method_added(VALUE self, VALUE mid) {
   (void)mid;
   if (!libbin_defining_scalars &&
       (self == cScalar || libbin_lookup_scalar_kind(self) != SCALAR_NONE))
-    libbin_scalar_overridden = 1;
+    LIBBIN_ATOMIC_STORE(&libbin_scalar_overridden, 1);
   return Qnil;
 }
 
@@ -565,7 +565,7 @@ static VALUE cStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   if (bio->kind == LIBBIN_IO_GENERIC) {
     VALUE str = rb_funcall(bio->io, id_read, 1, length);
     if (NIL_P(str) || RSTRING_LEN(str) < l)
-      rb_raise(rb_eRuntimeError,
+      rb_raise(eLibBinEOFError,
         "could not read enough data: got %ld needed %zu",
         NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
     if (bio->non_seekable)
@@ -747,7 +747,7 @@ static VALUE cZStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   if (bio->kind == LIBBIN_IO_GENERIC) {
     VALUE str = rb_funcall(bio->io, id_read, 1, length);
     if (NIL_P(str) || RSTRING_LEN(str) < l)
-      rb_raise(rb_eRuntimeError,
+      rb_raise(eLibBinEOFError,
         "could not read enough data: got %ld needed %zu",
         NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
     if (bio->non_seekable)
@@ -1042,10 +1042,10 @@ static VALUE cAlignTo;
 
 static inline size_t libbin_validate_align_arg(VALUE length) {
   if (!RTEST(length))
-    rb_raise(rb_eRuntimeError, "alignment must be a power of 2");
+    rb_raise(eLibBinAlignmentError, "alignment must be a power of 2");
   long long al = NUM2LL(length);
   if (al <= 0 || (al & (al - 1)) != 0)
-    rb_raise(rb_eRuntimeError, "alignment must be a power of 2");
+    rb_raise(eLibBinAlignmentError, "alignment must be a power of 2");
   return (size_t)al;
 }
 
@@ -1228,7 +1228,15 @@ void define_cScalar(void) {
   id_Padding = rb_intern("Padding");
 
   rb_str_nul = rb_obj_freeze(rb_str_new("", 1));
+#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
+  rb_ractor_make_shareable(rb_str_nul);
+#endif
   rb_gc_register_mark_object(rb_str_nul);
+
+  if (rb_const_defined(rb_cObject, id_StringIO)) {
+    cStringIO_cached = rb_const_get(rb_cObject, id_StringIO);
+    rb_gc_register_mark_object(cStringIO_cached);
+  }
 
   libbin_defining_scalars = 1;
   cScalar = rb_define_class_under(cStructure, "Scalar", rb_cObject);

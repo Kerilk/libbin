@@ -4,12 +4,25 @@
 VALUE cField;
 VALUE mLibBin;
 VALUE cStructure;
+VALUE eLibBinError;
+VALUE eLibBinEOFError;
+VALUE eLibBinValidationError;
+VALUE eLibBinAlignmentError;
 static VALUE cStructure_sclass;
 
 static VALUE rb_re_dot_dot;
 static VALUE rb_str___parent;
 static VALUE rb_str_backslash;
 static VALUE rb_str_dot;
+
+static ID id_ivar_structure;
+static ID id_ivar_field;
+static ID id_ivar_offset;
+static ID id_ivar_index;
+
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_VALUE_NEWKEY
+static rb_ractor_local_key_t libbin_ractor_flags_key;
+#endif
 
 struct cField_data {
   VALUE name;
@@ -23,7 +36,7 @@ struct cField_data {
   VALUE align;
   VALUE expect;
   VALUE null_offset;
-  /* non-VALUE fields below; cField_mark stops at &getter */
+  /* non-VALUE fields below; cField_mark / cField_compact cover all VALUEs above */
   ID getter;
   ID setter;
   ID ivar;
@@ -33,10 +46,36 @@ struct cField_data {
 };
 
 static void cField_mark(void* data) {
-  void *start = data;
-  void *end = &((struct cField_data*)data)->getter;
-  rb_gc_mark_locations((VALUE *)start, (VALUE *)end);
+  struct cField_data *d = (struct cField_data *)data;
+  LIBBIN_GC_MARK(d->name);
+  LIBBIN_GC_MARK(d->type);
+  LIBBIN_GC_MARK(d->length);
+  LIBBIN_GC_MARK(d->count);
+  LIBBIN_GC_MARK(d->offset);
+  LIBBIN_GC_MARK(d->sequence);
+  LIBBIN_GC_MARK(d->condition);
+  LIBBIN_GC_MARK(d->relative_offset);
+  LIBBIN_GC_MARK(d->align);
+  LIBBIN_GC_MARK(d->expect);
+  LIBBIN_GC_MARK(d->null_offset);
 }
+
+#ifdef HAVE_RB_GC_LOCATION
+static void cField_compact(void* data) {
+  struct cField_data *d = (struct cField_data *)data;
+  d->name = rb_gc_location(d->name);
+  d->type = rb_gc_location(d->type);
+  d->length = rb_gc_location(d->length);
+  d->count = rb_gc_location(d->count);
+  d->offset = rb_gc_location(d->offset);
+  d->sequence = rb_gc_location(d->sequence);
+  d->condition = rb_gc_location(d->condition);
+  d->relative_offset = rb_gc_location(d->relative_offset);
+  d->align = rb_gc_location(d->align);
+  d->expect = rb_gc_location(d->expect);
+  d->null_offset = rb_gc_location(d->null_offset);
+}
+#endif
 
 static size_t cField_size(const void* data) {
   (void)data;
@@ -49,9 +88,15 @@ static const rb_data_type_t cField_type = {
     .dmark = cField_mark,
     .dfree = RUBY_DEFAULT_FREE,
     .dsize = cField_size,
+#ifdef HAVE_RB_GC_LOCATION
+    .dcompact = cField_compact,
+#endif
   },
   .data = NULL,
   .flags = RUBY_TYPED_FREE_IMMEDIATELY
+#ifdef RUBY_TYPED_FROZEN_SHAREABLE
+         | RUBY_TYPED_FROZEN_SHAREABLE
+#endif
 };
 
 static VALUE cField_alloc(VALUE self) {
@@ -64,12 +109,25 @@ static ID id_gsub;
 static ID id_eval;
 static VALUE rb_field_eval_binding;
 
+#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
+static VALUE cField_protect_make_shareable(VALUE obj) {
+  return rb_ractor_make_shareable(obj);
+}
+#endif
+
 static inline VALUE cField_preprocess_expression(VALUE expression) {
   if (T_STRING == TYPE(expression)) {
     VALUE proc = rb_str_new_cstr("proc {");
     rb_str_buf_append(proc, rb_funcall(rb_funcall(expression, id_gsub, 2, rb_re_dot_dot, rb_str___parent), id_gsub, 2, rb_str_backslash, rb_str_dot));
     rb_str_cat_cstr(proc, "}");
-    return rb_funcall(rb_mKernel, id_eval, 2, proc, rb_field_eval_binding);
+    VALUE res = rb_funcall(rb_mKernel, id_eval, 2, proc, rb_field_eval_binding);
+#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
+    int state = 0;
+    rb_protect(cField_protect_make_shareable, res, &state);
+    if (state)
+      rb_set_errinfo(Qnil);
+#endif
+    return res;
   } else
     return expression;
 }
@@ -92,7 +150,7 @@ static VALUE cField_initialize(
   if (RTEST(align)) {
     long long a = NUM2LL(align);
     if (a <= 0 || (a & (a - 1)))
-      rb_raise(rb_eRuntimeError, "alignment is not a power of 2: %lld", a);
+      rb_raise(eLibBinAlignmentError, "alignment is not a power of 2: %lld", a);
   }
   if (RTEST(null_offset))
     (void)NUM2LL(null_offset);
@@ -131,6 +189,21 @@ static VALUE cField_initialize(
     !rb_obj_is_proc(data->type) &&
     !rb_obj_is_proc(data->length)
   ) ? 1 : 0;
+#if defined(HAVE_RB_RACTOR_SHAREABLE_P) && defined(HAVE_RB_RACTOR_MAKE_SHAREABLE)
+  if (rb_ractor_shareable_p(data->name) &&
+      rb_ractor_shareable_p(data->type) &&
+      rb_ractor_shareable_p(data->length) &&
+      rb_ractor_shareable_p(data->count) &&
+      rb_ractor_shareable_p(data->offset) &&
+      rb_ractor_shareable_p(data->sequence) &&
+      rb_ractor_shareable_p(data->condition) &&
+      rb_ractor_shareable_p(data->relative_offset) &&
+      rb_ractor_shareable_p(data->align) &&
+      rb_ractor_shareable_p(data->expect) &&
+      rb_ractor_shareable_p(data->null_offset)) {
+    rb_ractor_make_shareable(self);
+  }
+#endif
   return self;
 }
 
@@ -178,15 +251,49 @@ struct cStructure_data {
   VALUE __count;
   VALUE __iterator;
   VALUE __value;
-  /* non-VALUE fields below; cStructure_mark stops at &active_ctx */
+  /* non-VALUE fields below; cStructure_mark / cStructure_compact cover all VALUEs above */
   libbin_ctx_t *active_ctx;
 };
 
 static void cStructure_mark(void* data) {
-  void *start = data;
-  void *end = &((struct cStructure_data*)data)->active_ctx;
-  rb_gc_mark_locations((VALUE *)start, (VALUE *)end);
+  struct cStructure_data *d = (struct cStructure_data *)data;
+  LIBBIN_GC_MARK(d->__input);
+  LIBBIN_GC_MARK(d->__output);
+  LIBBIN_GC_MARK(d->__input_big);
+  LIBBIN_GC_MARK(d->__output_big);
+  LIBBIN_GC_MARK(d->__parent);
+  LIBBIN_GC_MARK(d->__index);
+  LIBBIN_GC_MARK(d->__position);
+  LIBBIN_GC_MARK(d->__cur_position);
+  LIBBIN_GC_MARK(d->__offset);
+  LIBBIN_GC_MARK(d->__condition);
+  LIBBIN_GC_MARK(d->__type);
+  LIBBIN_GC_MARK(d->__length);
+  LIBBIN_GC_MARK(d->__count);
+  LIBBIN_GC_MARK(d->__iterator);
+  LIBBIN_GC_MARK(d->__value);
 }
+
+#ifdef HAVE_RB_GC_LOCATION
+static void cStructure_compact(void* data) {
+  struct cStructure_data *d = (struct cStructure_data *)data;
+  d->__input = rb_gc_location(d->__input);
+  d->__output = rb_gc_location(d->__output);
+  d->__input_big = rb_gc_location(d->__input_big);
+  d->__output_big = rb_gc_location(d->__output_big);
+  d->__parent = rb_gc_location(d->__parent);
+  d->__index = rb_gc_location(d->__index);
+  d->__position = rb_gc_location(d->__position);
+  d->__cur_position = rb_gc_location(d->__cur_position);
+  d->__offset = rb_gc_location(d->__offset);
+  d->__condition = rb_gc_location(d->__condition);
+  d->__type = rb_gc_location(d->__type);
+  d->__length = rb_gc_location(d->__length);
+  d->__count = rb_gc_location(d->__count);
+  d->__iterator = rb_gc_location(d->__iterator);
+  d->__value = rb_gc_location(d->__value);
+}
+#endif
 
 static size_t cStructure_size(const void* data) {
   (void)data;
@@ -199,6 +306,9 @@ static const rb_data_type_t cStructure_type = {
     .dmark = cStructure_mark,
     .dfree = RUBY_DEFAULT_FREE,
     .dsize = cStructure_size,
+#ifdef HAVE_RB_GC_LOCATION
+    .dcompact = cStructure_compact,
+#endif
   },
   .data = NULL,
   .flags = RUBY_TYPED_FREE_IMMEDIATELY
@@ -328,20 +438,20 @@ static VALUE rb_data_types_file = Qnil;
 static VALUE cStructure_method_added(VALUE self, VALUE mid) {
   (void)self;
   (void)mid;
-  libbin_override_gen++;
+  LIBBIN_ATOMIC_INC(&libbin_override_gen);
   return Qnil;
 }
 
 static VALUE cStructure_singleton_method_added(VALUE self, VALUE mid) {
   (void)self;
   (void)mid;
-  libbin_override_gen++;
+  LIBBIN_ATOMIC_INC(&libbin_override_gen);
   return Qnil;
 }
 
 static VALUE cStructure_bump_override_gen(VALUE self) {
   (void)self;
-  libbin_override_gen++;
+  LIBBIN_ATOMIC_INC(&libbin_override_gen);
   return Qnil;
 }
 
@@ -354,8 +464,11 @@ static VALUE cStructure_set_data_types_file(VALUE self, VALUE path) {
   (void)self;
   Check_Type(path, T_STRING);
   rb_data_types_file = rb_obj_freeze(rb_str_dup(path));
+#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
+  rb_ractor_make_shareable(rb_data_types_file);
+#endif
   rb_gc_register_mark_object(rb_data_types_file);
-  libbin_override_gen++;
+  LIBBIN_ATOMIC_INC(&libbin_override_gen);
   return Qnil;
 }
 
@@ -447,18 +560,58 @@ static uint32_t libbin_compute_structure_flags(VALUE klass) {
     if (all_scalar_leaf && !(flags & LIBBIN_OVR_ACCESSORS))
       flags |= LIBBIN_ALL_SCALAR_LEAF;
   }
-
-  rb_ivar_set(klass, id___libbin_flags, ULONG2NUM(flags));
-  rb_ivar_set(klass, id___libbin_flags_gen, ULL2NUM(libbin_override_gen));
   return flags;
 }
 
+struct libbin_set_flags_args {
+  VALUE klass;
+  uint32_t flags;
+  uint64_t gen;
+};
+
+static VALUE libbin_set_class_flags_cb(VALUE arg) {
+  struct libbin_set_flags_args *a = (struct libbin_set_flags_args *)arg;
+  rb_ivar_set(a->klass, id___libbin_flags, ULONG2NUM(a->flags));
+  rb_ivar_set(a->klass, id___libbin_flags_gen, ULL2NUM(a->gen));
+  return Qnil;
+}
+
 static inline uint32_t libbin_get_structure_flags(VALUE klass) {
+  uint64_t cur_gen = LIBBIN_ATOMIC_LOAD(&libbin_override_gen);
   VALUE gen = rb_attr_get(klass, id___libbin_flags_gen);
-  if (!NIL_P(gen) && NUM2ULL(gen) == libbin_override_gen) {
+  if (!NIL_P(gen) && NUM2ULL(gen) == cur_gen) {
     return (uint32_t)NUM2ULONG(rb_attr_get(klass, id___libbin_flags));
   }
-  return libbin_compute_structure_flags(klass);
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_VALUE_NEWKEY
+  VALUE rhash = rb_ractor_local_storage_value(libbin_ractor_flags_key);
+  if (RB_TYPE_P(rhash, T_HASH)) {
+    VALUE entry = rb_hash_lookup(rhash, klass);
+    if (RB_TYPE_P(entry, T_ARRAY) && RARRAY_LEN(entry) == 2 &&
+        NUM2ULL(rb_ary_entry(entry, 0)) == cur_gen) {
+      return (uint32_t)NUM2ULONG(rb_ary_entry(entry, 1));
+    }
+  }
+#endif
+  uint32_t flags = libbin_compute_structure_flags(klass);
+  struct libbin_set_flags_args args = { klass, flags, cur_gen };
+  int state = 0;
+  rb_protect(libbin_set_class_flags_cb, (VALUE)&args, &state);
+  if (state) {
+    VALUE err = rb_errinfo();
+    if (rb_obj_is_kind_of(err, rb_eStandardError)) {
+      rb_set_errinfo(Qnil);
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_VALUE_NEWKEY
+      if (!RB_TYPE_P(rhash, T_HASH)) {
+        rhash = rb_hash_new();
+        rb_ractor_local_storage_value_set(libbin_ractor_flags_key, rhash);
+      }
+      rb_hash_aset(rhash, klass, rb_ary_new_from_args(2, ULL2NUM(cur_gen), ULONG2NUM(flags)));
+#endif
+    } else {
+      rb_jump_tag(state);
+    }
+  }
+  return flags;
 }
 
 void libbin_ctx_sync_to_ruby(libbin_ctx_t *ctx) {
@@ -555,10 +708,73 @@ static void libbin_print_frame_error(VALUE self, VALUE field) {
   }
 }
 
+static void libbin_attach_error_context(
+    VALUE exception,
+    VALUE self,
+    VALUE field,
+    libbin_ctx_t *ctx,
+    uint8_t mode,
+    VALUE frame_index)
+{
+  if (!rb_obj_is_kind_of(exception, eLibBinError))
+    return;
+  if (!NIL_P(rb_attr_get(exception, id_ivar_structure)))
+    return;
+
+  rb_ivar_set(exception, id_ivar_structure, rb_obj_class(self));
+
+  struct cField_data *fd = NULL;
+  if (!NIL_P(field)) {
+    TypedData_Get_Struct(field, struct cField_data, &cField_type, fd);
+    rb_ivar_set(exception, id_ivar_field, fd->name);
+  } else {
+    rb_ivar_set(exception, id_ivar_field, Qnil);
+  }
+
+  if (NIL_P(rb_attr_get(exception, id_ivar_offset))) {
+    VALUE off = Qnil;
+    if (ctx) {
+      libbin_io_t *bio = (mode == 1 && ctx->has_out)
+        ? &ctx->out_io
+        : (ctx->has_in ? &ctx->in_io : NULL);
+      if (bio) {
+        if (bio->kind != LIBBIN_IO_GENERIC || bio->non_seekable) {
+          off = LL2NUM(bio->pos);
+        } else {
+          ptrdiff_t pos = 0;
+          if (libbin_try_tell_io(bio->io, &pos))
+            off = LL2NUM(pos);
+        }
+      }
+    }
+    if (NIL_P(off)) {
+      struct cStructure_data *data;
+      TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
+      off = !NIL_P(data->__cur_position) ? data->__cur_position : data->__position;
+    }
+    rb_ivar_set(exception, id_ivar_offset, off);
+  }
+
+  if (NIL_P(rb_attr_get(exception, id_ivar_index))) {
+    struct cStructure_data *data;
+    TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
+    VALUE idx = Qnil;
+    if (fd && RTEST(fd->count) && !NIL_P(data->__iterator)) {
+      idx = data->__iterator;
+    } else if (!NIL_P(data->__index)) {
+      idx = data->__index;
+    } else if (!NIL_P(frame_index)) {
+      idx = frame_index;
+    }
+    rb_ivar_set(exception, id_ivar_index, idx);
+  }
+}
+
 static VALUE libbin_ctx_rescue(VALUE ctx_p, VALUE exception) {
   libbin_ctx_t *ctx = (libbin_ctx_t *)ctx_p;
   while (ctx->frame_depth > 0) {
     libbin_frame_t f = ctx->frames[--ctx->frame_depth];
+    libbin_attach_error_context(exception, f.self, f.field, ctx, f.mode, f.index);
     libbin_print_frame_error(f.self, f.field);
     libbin_unset_frame_state(f.self, f.mode);
   }
@@ -757,18 +973,28 @@ static VALUE cStructure_decode_expression(VALUE self, VALUE expression) {
   return cStructure_decode_expression_ctx(self, data->active_ctx, expression);
 }
 
-static inline VALUE cStructure_decode_expect_ctx(VALUE self, libbin_ctx_t *ctx, VALUE expect, VALUE val) {
+static inline VALUE cStructure_decode_expect_ctx(VALUE self, libbin_ctx_t *ctx, VALUE expect, VALUE val, ptrdiff_t field_start) {
   if (NIL_P(expect))
     return val;
   if (rb_obj_is_proc(expect)) {
     libbin_ctx_sync_to_ruby(ctx);
     VALUE ok = rb_funcall_with_block(self, id_instance_exec, 1, &val, expect);
     libbin_ctx_sync_from_ruby(ctx);
-    if (!RTEST(ok))
-      rb_raise(rb_eRuntimeError, "could not validate field value: %"PRIsVALUE, val);
+    if (!RTEST(ok)) {
+      VALUE msg = rb_sprintf("could not validate field value: %"PRIsVALUE, val);
+      VALUE exc = rb_exc_new_str(eLibBinValidationError, msg);
+      if (field_start >= 0)
+        rb_ivar_set(exc, id_ivar_offset, LL2NUM(field_start));
+      rb_exc_raise(exc);
+    }
   } else {
-    if (!RTEST(rb_equal(expect, val)))
-      rb_raise(rb_eRuntimeError, "could not validate field value: %"PRIsVALUE" expected: %"PRIsVALUE, val, expect);
+    if (!RTEST(rb_equal(expect, val))) {
+      VALUE msg = rb_sprintf("could not validate field value: %"PRIsVALUE" expected: %"PRIsVALUE, val, expect);
+      VALUE exc = rb_exc_new_str(eLibBinValidationError, msg);
+      if (field_start >= 0)
+        rb_ivar_set(exc, id_ivar_offset, LL2NUM(field_start));
+      rb_exc_raise(exc);
+    }
   }
   return val;
 }
@@ -776,7 +1002,7 @@ static inline VALUE cStructure_decode_expect_ctx(VALUE self, libbin_ctx_t *ctx, 
 static VALUE cStructure_decode_expect(VALUE self, VALUE expect, VALUE val) {
   struct cStructure_data *data;
   TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
-  return cStructure_decode_expect_ctx(self, data->active_ctx, expect, val);
+  return cStructure_decode_expect_ctx(self, data->active_ctx, expect, val, -1);
 }
 
 static inline VALUE cStructure_decode_seek_offset_ctx(
@@ -975,7 +1201,7 @@ static inline VALUE dispatch_type_load(
     VALUE iterator,
     VALUE length)
 {
-  if (ctx && !libbin_scalar_overridden) {
+  if (ctx && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     libbin_scalar_kind_t sk = known_scalar ? (libbin_scalar_kind_t)known_scalar : libbin_lookup_scalar_kind(type);
     if (sk != SCALAR_NONE)
       return libbin_scalar_load_fast(sk, &ctx->in_io, RTEST(data->__input_big), length);
@@ -1007,7 +1233,7 @@ static inline void dispatch_type_dump(
     VALUE iterator,
     VALUE length)
 {
-  if (ctx && !libbin_scalar_overridden) {
+  if (ctx && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     libbin_scalar_kind_t sk = known_scalar ? (libbin_scalar_kind_t)known_scalar : libbin_lookup_scalar_kind(type);
     if (sk != SCALAR_NONE) {
       libbin_scalar_dump_fast(sk, val, &ctx->out_io, RTEST(data->__output_big), length);
@@ -1042,7 +1268,7 @@ static inline VALUE dispatch_type_convert(
     VALUE iterator,
     VALUE length)
 {
-  if (ctx && !libbin_scalar_overridden) {
+  if (ctx && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     libbin_scalar_kind_t sk = known_scalar ? (libbin_scalar_kind_t)known_scalar : libbin_lookup_scalar_kind(type);
     if (sk != SCALAR_NONE)
       return libbin_scalar_convert_fast(sk, &ctx->in_io, &ctx->out_io, RTEST(data->__input_big), RTEST(data->__output_big), length);
@@ -1089,19 +1315,21 @@ static inline VALUE cStructure_convert_field_ctx(VALUE self, libbin_ctx_t *ctx, 
     for (long i = 0; i < count; i++) {
       data->__iterator = LONG2NUM(i);
       if (RTEST(cStructure_decode_dynamic_conditions_ctx(self, ctx, field))) {
+        ptrdiff_t field_start = (!NIL_P(field_data->expect) && ctx && ctx->has_in) ? libbin_io_tell(&ctx->in_io) : -1;
         data->__value = dispatch_type_convert(self, data, ctx, data->__type,
           field_data->scalar_kind, field_data->type_is_struct, data->__iterator, data->__length);
         rb_ary_store(res, i,
-          cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value));
+          cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value, field_start));
       } else
         rb_ary_store(res, i, Qnil);
     }
   } else {
     data->__iterator = INT2FIX(0);
     if (RTEST(cStructure_decode_dynamic_conditions_ctx(self, ctx, field))) {
+      ptrdiff_t field_start = (!NIL_P(field_data->expect) && ctx && ctx->has_in) ? libbin_io_tell(&ctx->in_io) : -1;
       data->__value = dispatch_type_convert(self, data, ctx, data->__type,
         field_data->scalar_kind, field_data->type_is_struct, data->__iterator, data->__length);
-      res = cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value);
+      res = cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value, field_start);
     } else
       res = Qnil;
   }
@@ -1143,19 +1371,21 @@ static inline VALUE cStructure_load_field_ctx(VALUE self, libbin_ctx_t *ctx, VAL
     for (long i = 0; i < count; i++) {
       data->__iterator = LONG2NUM(i);
       if (RTEST(cStructure_decode_dynamic_conditions_ctx(self, ctx, field))) {
+        ptrdiff_t field_start = (!NIL_P(field_data->expect) && ctx && ctx->has_in) ? libbin_io_tell(&ctx->in_io) : -1;
         data->__value = dispatch_type_load(self, data, ctx, data->__type,
           field_data->scalar_kind, field_data->type_is_struct, data->__iterator, data->__length);
         rb_ary_store(res, i,
-          cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value));
+          cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value, field_start));
       } else
         rb_ary_store(res, i, Qnil);
     }
   } else {
     data->__iterator = INT2FIX(0);
     if (RTEST(cStructure_decode_dynamic_conditions_ctx(self, ctx, field))) {
+      ptrdiff_t field_start = (!NIL_P(field_data->expect) && ctx && ctx->has_in) ? libbin_io_tell(&ctx->in_io) : -1;
       data->__value = dispatch_type_load(self, data, ctx, data->__type,
         field_data->scalar_kind, field_data->type_is_struct, data->__iterator, data->__length);
-      res = cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value);
+      res = cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value, field_start);
     } else
       res = Qnil;
   }
@@ -1200,8 +1430,9 @@ static inline VALUE cStructure_dump_field_ctx(VALUE self, libbin_ctx_t *ctx, VAL
     for (long i = 0; i < count; i++) {
       data->__iterator = LONG2NUM(i);
       if (RTEST(cStructure_decode_dynamic_conditions_ctx(self, ctx, field))) {
+        ptrdiff_t field_start = (!NIL_P(field_data->expect) && ctx && ctx->has_out) ? libbin_io_tell(&ctx->out_io) : -1;
         data->__value = (NIL_P(field_data->name) && NIL_P(values)) ? Qnil : rb_ary_entry(values, i);
-        cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value);
+        cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value, field_start);
         dispatch_type_dump(self, data, ctx, data->__type,
           field_data->scalar_kind, field_data->type_is_struct, data->__value, data->__iterator, data->__length);
       }
@@ -1209,8 +1440,9 @@ static inline VALUE cStructure_dump_field_ctx(VALUE self, libbin_ctx_t *ctx, VAL
   } else {
     data->__iterator = INT2FIX(0);
     if (RTEST(cStructure_decode_dynamic_conditions_ctx(self, ctx, field))) {
+      ptrdiff_t field_start = (!NIL_P(field_data->expect) && ctx && ctx->has_out) ? libbin_io_tell(&ctx->out_io) : -1;
       data->__value = values;
-      cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value);
+      cStructure_decode_expect_ctx(self, ctx, field_data->expect, data->__value, field_start);
       dispatch_type_dump(self, data, ctx, data->__type,
         field_data->scalar_kind, field_data->type_is_struct, data->__value, data->__iterator, data->__length);
     }
@@ -1308,6 +1540,7 @@ struct fields_state {
 
 static VALUE cStructure_fields_rescue(VALUE state_p, VALUE exception) {
   struct fields_state *state = (struct fields_state *)state_p;
+  libbin_attach_error_context(exception, state->self, state->field, NULL, 0, Qnil);
   libbin_print_frame_error(state->self, state->field);
   rb_exc_raise(exception);
   return state->self;
@@ -1329,7 +1562,7 @@ static void libbin_apply_stride(VALUE self, libbin_ctx_t *ctx, uint32_t flags, u
       if (!ctx->in_io.non_seekable && (flags & LIBBIN_HAS_OFFSET_FIELD))
         libbin_io_seek(&ctx->in_io, target);
       else
-        rb_raise(rb_eRuntimeError, "structure %"PRIsVALUE" exceeded stride %lld (consumed %td bytes)",
+        rb_raise(eLibBinError, "structure %"PRIsVALUE" exceeded stride %lld (consumed %td bytes)",
                  rb_obj_class(self), stride_val, cur - start_pos);
     }
   } else if (mode == 1) {
@@ -1340,7 +1573,7 @@ static void libbin_apply_stride(VALUE self, libbin_ctx_t *ctx, uint32_t flags, u
       if (!ctx->out_io.non_seekable && (flags & LIBBIN_HAS_OFFSET_FIELD))
         libbin_io_seek(&ctx->out_io, target);
       else
-        rb_raise(rb_eRuntimeError, "structure %"PRIsVALUE" exceeded stride %lld (consumed %td bytes)",
+        rb_raise(eLibBinError, "structure %"PRIsVALUE" exceeded stride %lld (consumed %td bytes)",
                  rb_obj_class(self), stride_val, cur - start_pos);
     }
   } else {
@@ -1352,7 +1585,7 @@ static void libbin_apply_stride(VALUE self, libbin_ctx_t *ctx, uint32_t flags, u
         libbin_io_seek(&ctx->in_io, target);
         libbin_io_seek(&ctx->out_io, target);
       } else {
-        rb_raise(rb_eRuntimeError, "structure %"PRIsVALUE" exceeded stride %lld (consumed %td bytes)",
+        rb_raise(eLibBinError, "structure %"PRIsVALUE" exceeded stride %lld (consumed %td bytes)",
                  rb_obj_class(self), stride_val, cur - start_pos);
       }
     }
@@ -1370,9 +1603,12 @@ static inline void cStructure_load_fields_ctx(VALUE self, libbin_ctx_t *ctx, uin
   int use_fast_field = !(flags & LIBBIN_OVR_LOAD_FIELD);
 
   size_t depth = ctx->frame_depth;
+  VALUE fidx = ctx->pending_index;
+  ctx->pending_index = Qnil;
   if (depth < LIBBIN_MAX_FRAMES) {
     ctx->frames[depth].self = self;
     ctx->frames[depth].field = Qnil;
+    ctx->frames[depth].index = fidx;
     ctx->frames[depth].mode = 0;
     ctx->frame_depth = depth + 1;
   }
@@ -1420,9 +1656,12 @@ static inline void cStructure_dump_fields_ctx(VALUE self, libbin_ctx_t *ctx, uin
   int use_fast_field = !(flags & LIBBIN_OVR_DUMP_FIELD);
 
   size_t depth = ctx->frame_depth;
+  VALUE fidx = ctx->pending_index;
+  ctx->pending_index = Qnil;
   if (depth < LIBBIN_MAX_FRAMES) {
     ctx->frames[depth].self = self;
     ctx->frames[depth].field = Qnil;
+    ctx->frames[depth].index = fidx;
     ctx->frames[depth].mode = 1;
     ctx->frame_depth = depth + 1;
   }
@@ -1470,9 +1709,12 @@ static inline void cStructure_convert_fields_ctx(VALUE self, libbin_ctx_t *ctx, 
   int use_fast_field = !(flags & LIBBIN_OVR_CONVERT_FIELD);
 
   size_t depth = ctx->frame_depth;
+  VALUE fidx = ctx->pending_index;
+  ctx->pending_index = Qnil;
   if (depth < LIBBIN_MAX_FRAMES) {
     ctx->frames[depth].self = self;
     ctx->frames[depth].field = Qnil;
+    ctx->frames[depth].index = fidx;
     ctx->frames[depth].mode = 2;
     ctx->frame_depth = depth + 1;
   }
@@ -1552,6 +1794,7 @@ static VALUE cStructure_load_fields(VALUE self) {
   }
   libbin_ctx_t ctx;
   libbin_io_init(&ctx.in_io, data->__input, 0);
+  ctx.pending_index = Qnil;
   ctx.has_in = 1;
   ctx.has_out = 0;
   ctx.frame_depth = 0;
@@ -1573,6 +1816,7 @@ static VALUE cStructure_dump_fields(VALUE self) {
   }
   libbin_ctx_t ctx;
   libbin_io_init(&ctx.out_io, data->__output, 1);
+  ctx.pending_index = Qnil;
   ctx.has_in = 0;
   ctx.has_out = 1;
   ctx.frame_depth = 0;
@@ -1600,6 +1844,7 @@ static VALUE cStructure_convert_fields(VALUE self) {
     libbin_io_init(&ctx.in_io, data->__input, 0);
     libbin_io_init(&ctx.out_io, data->__output, 1);
   }
+  ctx.pending_index = Qnil;
   ctx.has_in = 1;
   ctx.has_out = 1;
   ctx.frame_depth = 0;
@@ -1648,13 +1893,16 @@ static VALUE cStructure_load_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_big
   VALUE klass = rb_obj_class(self);
   if (CLASS_OF(self) != klass)
     flags = ~0u;
-  if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_LOAD_MASK) && !libbin_scalar_overridden) {
+  if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_LOAD_MASK) && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     VALUE fields = rb_attr_get(klass, id_fields);
     int ibig = RTEST(input_big);
     size_t depth = ctx->frame_depth;
+    VALUE fidx = !NIL_P(index) ? index : ctx->pending_index;
+    ctx->pending_index = Qnil;
     if (depth < LIBBIN_MAX_FRAMES) {
       ctx->frames[depth].self = self;
       ctx->frames[depth].field = Qnil;
+      ctx->frames[depth].index = fidx;
       ctx->frames[depth].mode = 0;
       ctx->frame_depth = depth + 1;
     }
@@ -1675,6 +1923,8 @@ static VALUE cStructure_load_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_big
   if (!(flags & (LIBBIN_OVR_SET_LOAD | LIBBIN_OVR_LOAD_FIELDS))) {
     struct cStructure_data *data;
     TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
+    if (!NIL_P(index))
+      ctx->pending_index = index;
     data->__input = ctx->in_io.io;
     data->__input_big = input_big;
     data->__parent = parent;
@@ -1696,13 +1946,16 @@ static VALUE cStructure_dump_fast(VALUE self, libbin_ctx_t *ctx, VALUE output_bi
   VALUE klass = rb_obj_class(self);
   if (CLASS_OF(self) != klass)
     flags = ~0u;
-  if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_DUMP_MASK) && !libbin_scalar_overridden) {
+  if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_DUMP_MASK) && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     VALUE fields = rb_attr_get(klass, id_fields);
     int obig = RTEST(output_big);
     size_t depth = ctx->frame_depth;
+    VALUE fidx = !NIL_P(index) ? index : ctx->pending_index;
+    ctx->pending_index = Qnil;
     if (depth < LIBBIN_MAX_FRAMES) {
       ctx->frames[depth].self = self;
       ctx->frames[depth].field = Qnil;
+      ctx->frames[depth].index = fidx;
       ctx->frames[depth].mode = 1;
       ctx->frame_depth = depth + 1;
     }
@@ -1722,6 +1975,8 @@ static VALUE cStructure_dump_fast(VALUE self, libbin_ctx_t *ctx, VALUE output_bi
   if (!(flags & (LIBBIN_OVR_SET_DUMP | LIBBIN_OVR_DUMP_FIELDS))) {
     struct cStructure_data *data;
     TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
+    if (!NIL_P(index))
+      ctx->pending_index = index;
     data->__output = ctx->out_io.io;
     data->__output_big = output_big;
     data->__parent = parent;
@@ -1743,14 +1998,17 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
   VALUE klass = rb_obj_class(self);
   if (CLASS_OF(self) != klass)
     flags = ~0u;
-  if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_CONVERT_MASK) && !libbin_scalar_overridden) {
+  if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_CONVERT_MASK) && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     VALUE fields = rb_attr_get(klass, id_fields);
     int ibig = RTEST(input_big);
     int obig = RTEST(output_big);
     size_t depth = ctx->frame_depth;
+    VALUE fidx = !NIL_P(index) ? index : ctx->pending_index;
+    ctx->pending_index = Qnil;
     if (depth < LIBBIN_MAX_FRAMES) {
       ctx->frames[depth].self = self;
       ctx->frames[depth].field = Qnil;
+      ctx->frames[depth].index = fidx;
       ctx->frames[depth].mode = 2;
       ctx->frame_depth = depth + 1;
     }
@@ -1771,6 +2029,8 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
   if (!(flags & (LIBBIN_OVR_SET_CONVERT | LIBBIN_OVR_CONVERT_FIELDS))) {
     struct cStructure_data *data;
     TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
+    if (!NIL_P(index))
+      ctx->pending_index = index;
     data->__input = ctx->in_io.io;
     data->__output = ctx->out_io.io;
     data->__input_big = input_big;
@@ -1838,6 +2098,7 @@ static VALUE cStructure_load(int argc, VALUE *argv, VALUE self) {
     }
     libbin_ctx_t ctx;
     libbin_io_init(&ctx.in_io, input, 0);
+    ctx.pending_index = Qnil;
     ctx.has_in = 1;
     ctx.has_out = 0;
     ctx.frame_depth = 0;
@@ -1872,6 +2133,7 @@ static VALUE cStructure_dump(int argc, VALUE *argv, VALUE self) {
     }
     libbin_ctx_t ctx;
     libbin_io_init(&ctx.out_io, output, 1);
+    ctx.pending_index = Qnil;
     ctx.has_in = 0;
     ctx.has_out = 1;
     ctx.frame_depth = 0;
@@ -1912,6 +2174,7 @@ static VALUE cStructure_convert(int argc, VALUE *argv, VALUE self) {
       libbin_io_init(&ctx.in_io, input, 0);
       libbin_io_init(&ctx.out_io, output, 1);
     }
+    ctx.pending_index = Qnil;
     ctx.has_in = 1;
     ctx.has_out = 1;
     ctx.frame_depth = 0;
@@ -1990,15 +2253,19 @@ static VALUE cStructure_singl_load_ctx(
     if (fast_alloc && fast_inst) {
       for (long i = 0; i < l; i++) {
         VALUE obj = cStructure_alloc(klass);
+        ctx->pending_index = NIL_P(index) ? LONG2NUM(i) : index;
         cStructure_load_fast(obj, ctx, input_big, parent, index, flags);
         rb_ary_store(res, i, obj);
       }
+      ctx->pending_index = Qnil;
     } else if (fast_inst) {
       for (long i = 0; i < l; i++) {
         VALUE obj = rb_class_new_instance(0, NULL, klass);
+        ctx->pending_index = NIL_P(index) ? LONG2NUM(i) : index;
         cStructure_load_fast(obj, ctx, input_big, parent, index, flags);
         rb_ary_store(res, i, obj);
       }
+      ctx->pending_index = Qnil;
     } else {
       for (long i = 0; i < l; i++) {
         VALUE obj = fast_alloc ? cStructure_alloc(klass) : rb_class_new_instance(0, NULL, klass);
@@ -2045,6 +2312,7 @@ static VALUE cStructure_singl_dump_ctx(
       for (long i = 0; i < l; i++) {
         VALUE elem = rb_ary_entry(value, i);
         if (rb_obj_class(elem) == klass) {
+          ctx->pending_index = NIL_P(index) ? LONG2NUM(i) : index;
           cStructure_dump_fast(elem, ctx, output_big, parent, index, flags);
         } else {
           libbin_ctx_sync_to_ruby(ctx);
@@ -2052,6 +2320,7 @@ static VALUE cStructure_singl_dump_ctx(
           libbin_ctx_sync_from_ruby(ctx);
         }
       }
+      ctx->pending_index = Qnil;
     } else {
       for (long i = 0; i < l; i++) {
         libbin_ctx_sync_to_ruby(ctx);
@@ -2092,15 +2361,19 @@ static VALUE cStructure_singl_convert_ctx(
     if (fast_alloc && fast_inst) {
       for (long i = 0; i < l; i++) {
         VALUE obj = cStructure_alloc(klass);
+        ctx->pending_index = NIL_P(index) ? LONG2NUM(i) : index;
         cStructure_convert_fast(obj, ctx, input_big, output_big, parent, index, flags);
         rb_ary_store(res, i, obj);
       }
+      ctx->pending_index = Qnil;
     } else if (fast_inst) {
       for (long i = 0; i < l; i++) {
         VALUE obj = rb_class_new_instance(0, NULL, klass);
+        ctx->pending_index = NIL_P(index) ? LONG2NUM(i) : index;
         cStructure_convert_fast(obj, ctx, input_big, output_big, parent, index, flags);
         rb_ary_store(res, i, obj);
       }
+      ctx->pending_index = Qnil;
     } else {
       for (long i = 0; i < l; i++) {
         VALUE obj = fast_alloc ? cStructure_alloc(klass) : rb_class_new_instance(0, NULL, klass);
@@ -2167,6 +2440,7 @@ static VALUE cStructure_singl_load(int argc, VALUE *argv, VALUE self) {
   }
   libbin_ctx_t ctx;
   libbin_io_init(&ctx.in_io, input, 0);
+  ctx.pending_index = Qnil;
   ctx.has_in = 1;
   ctx.has_out = 0;
   ctx.frame_depth = 0;
@@ -2189,6 +2463,7 @@ static VALUE cStructure_singl_dump(int argc, VALUE *argv, VALUE self) {
   }
   libbin_ctx_t ctx;
   libbin_io_init(&ctx.out_io, output, 1);
+  ctx.pending_index = Qnil;
   ctx.has_in = 0;
   ctx.has_out = 1;
   ctx.frame_depth = 0;
@@ -2219,6 +2494,7 @@ static VALUE cStructure_singl_convert(int argc, VALUE *argv, VALUE self) {
     libbin_io_init(&ctx.in_io, input, 0);
     libbin_io_init(&ctx.out_io, output, 1);
   }
+  ctx.pending_index = Qnil;
   ctx.has_in = 1;
   ctx.has_out = 1;
   ctx.frame_depth = 0;
@@ -2318,6 +2594,10 @@ static void define_cStructure(void) {
 
   cStructure = rb_define_class_under(mLibBin, "Structure", rb_cObject);
   cStructure_sclass = rb_singleton_class(cStructure);
+  rb_gc_register_mark_object(cStructure_sclass);
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_VALUE_NEWKEY
+  libbin_ractor_flags_key = rb_ractor_local_storage_value_newkey();
+#endif
   rb_define_alloc_func(cStructure, cStructure_alloc);
   rb_define_singleton_method(cStructure, "method_added", cStructure_method_added, 1);
   rb_define_singleton_method(cStructure, "singleton_method_added", cStructure_singleton_method_added, 1);
@@ -3099,12 +3379,18 @@ static void define_cField(void) {
   rb_gc_register_mark_object(rb_field_eval_binding);
 
   rb_re_dot_dot = rb_obj_freeze(rb_reg_new_str(rb_str_new_cstr("(?<![\\w.])\\.\\.(?=[\\\\.]|$)"), 0));
-  rb_gc_register_mark_object(rb_re_dot_dot);
   rb_str___parent = rb_obj_freeze(rb_str_new_cstr("__parent"));
-  rb_gc_register_mark_object(rb_str___parent);
   rb_str_backslash = rb_obj_freeze(rb_str_new_cstr("\\"));
-  rb_gc_register_mark_object(rb_str_backslash);
   rb_str_dot = rb_obj_freeze(rb_str_new_cstr("."));
+#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
+  rb_ractor_make_shareable(rb_re_dot_dot);
+  rb_ractor_make_shareable(rb_str___parent);
+  rb_ractor_make_shareable(rb_str_backslash);
+  rb_ractor_make_shareable(rb_str_dot);
+#endif
+  rb_gc_register_mark_object(rb_re_dot_dot);
+  rb_gc_register_mark_object(rb_str___parent);
+  rb_gc_register_mark_object(rb_str_backslash);
   rb_gc_register_mark_object(rb_str_dot);
 
   cField = rb_define_class_under(cStructure, "Field", rb_cObject);
@@ -3161,7 +3447,22 @@ static void define_cField(void) {
 }
 
 void Init_libbin_c(void) {
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+  rb_ext_ractor_safe(true);
+#endif
+  rb_require("stringio");
   mLibBin = rb_define_module("LibBin");
+
+  eLibBinError = rb_define_class_under(mLibBin, "Error", rb_eRuntimeError);
+  eLibBinEOFError = rb_define_class_under(mLibBin, "EOFError", eLibBinError);
+  eLibBinValidationError = rb_define_class_under(mLibBin, "ValidationError", eLibBinError);
+  eLibBinAlignmentError = rb_define_class_under(mLibBin, "AlignmentError", eLibBinError);
+
+  id_ivar_structure = rb_intern("@structure");
+  id_ivar_field = rb_intern("@field");
+  id_ivar_offset = rb_intern("@offset");
+  id_ivar_index = rb_intern("@index");
+
   /**
    * @overload half_from_string(str, unpack_str)
    *   Load (unpacks) a half precision floating point.
