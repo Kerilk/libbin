@@ -1,16 +1,6 @@
-[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
-require 'minitest/autorun'
-require 'libbin'
-require 'stringio'
+require_relative 'helper'
 
 class LibBinCSafetyTest < Minitest::Test
-  def silence_output
-    old = LibBin.output
-    LibBin.output = nil
-    yield
-  ensure
-    LibBin.output = old
-  end
 
   def test_fixed_string_eof_raises_instead_of_crashing
     klass = Class.new(LibBin::Structure) do

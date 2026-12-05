@@ -793,6 +793,53 @@ static VALUE libbin_ctx_ensure(VALUE ctx_p) {
   return Qnil;
 }
 
+static inline void libbin_ctx_init_load(libbin_ctx_t *ctx, VALUE input) {
+  libbin_io_init(&ctx->in_io, input, 0);
+  ctx->pending_index = Qnil;
+  ctx->has_in = 1;
+  ctx->has_out = 0;
+  ctx->frame_depth = 0;
+}
+
+static inline void libbin_ctx_init_dump(libbin_ctx_t *ctx, VALUE output) {
+  libbin_io_init(&ctx->out_io, output, 1);
+  ctx->pending_index = Qnil;
+  ctx->has_in = 0;
+  ctx->has_out = 1;
+  ctx->frame_depth = 0;
+}
+
+static inline void libbin_ctx_init_convert(libbin_ctx_t *ctx, VALUE input, VALUE output) {
+  if (input == output) {
+    libbin_io_init_generic(&ctx->in_io, input, 0);
+    libbin_io_init_generic(&ctx->out_io, output, 1);
+  } else {
+    libbin_io_init(&ctx->in_io, input, 0);
+    libbin_io_init(&ctx->out_io, output, 1);
+  }
+  ctx->pending_index = Qnil;
+  ctx->has_in = 1;
+  ctx->has_out = 1;
+  ctx->frame_depth = 0;
+}
+
+static inline size_t libbin_ctx_push_frame(libbin_ctx_t *ctx, VALUE self, uint8_t mode, VALUE frame_index) {
+  size_t depth = ctx->frame_depth;
+  if (depth < LIBBIN_MAX_FRAMES) {
+    ctx->frames[depth].self = self;
+    ctx->frames[depth].field = Qnil;
+    ctx->frames[depth].index = frame_index;
+    ctx->frames[depth].mode = mode;
+    ctx->frame_depth = depth + 1;
+  }
+  return depth;
+}
+
+static inline void libbin_ctx_pop_frame(libbin_ctx_t *ctx, size_t depth) {
+  if (depth < LIBBIN_MAX_FRAMES)
+    ctx->frame_depth = depth;
+}
+
 static VALUE cStructure_set_convert_state(
     VALUE self,
     VALUE input,
@@ -824,23 +871,31 @@ static VALUE cStructure_set_convert_state(
   return Qnil;
 }
 
-static VALUE cStructure_unset_convert_state(VALUE self) {
+static inline VALUE cStructure_unset_state_mode(VALUE self, uint8_t mode) {
   struct cStructure_data *data;
   TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
   if (data->active_ctx) {
     libbin_ctx_sync_to_ruby(data->active_ctx);
     data->active_ctx = NULL;
   }
-  data->__input = Qnil;
-  data->__output = Qnil;
-  data->__input_big = Qnil;
-  data->__output_big = Qnil;
+  if (mode == 0 || mode == 2) {
+    data->__input = Qnil;
+    data->__input_big = Qnil;
+  }
+  if (mode == 1 || mode == 2) {
+    data->__output = Qnil;
+    data->__output_big = Qnil;
+  }
   data->__parent = Qnil;
   data->__index = Qnil;
   data->__position = Qnil;
   data->__cur_position = Qnil;
   cStructure_restore_context(self);
   return Qnil;
+}
+
+static VALUE cStructure_unset_convert_state(VALUE self) {
+  return cStructure_unset_state_mode(self, 2);
 }
 
 static VALUE cStructure_set_size_state(
@@ -897,20 +952,7 @@ static VALUE cStructure_set_load_state(
 }
 
 static VALUE cStructure_unset_load_state(VALUE self) {
-  struct cStructure_data *data;
-  TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
-  if (data->active_ctx) {
-    libbin_ctx_sync_to_ruby(data->active_ctx);
-    data->active_ctx = NULL;
-  }
-  data->__input = Qnil;
-  data->__input_big = Qnil;
-  data->__parent = Qnil;
-  data->__index = Qnil;
-  data->__position = Qnil;
-  data->__cur_position = Qnil;
-  cStructure_restore_context(self);
-  return Qnil;
+  return cStructure_unset_state_mode(self, 0);
 }
 
 static VALUE cStructure_set_dump_state(
@@ -941,20 +983,7 @@ static VALUE cStructure_set_dump_state(
 }
 
 static VALUE cStructure_unset_dump_state(VALUE self) {
-  struct cStructure_data *data;
-  TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
-  if (data->active_ctx) {
-    libbin_ctx_sync_to_ruby(data->active_ctx);
-    data->active_ctx = NULL;
-  }
-  data->__output = Qnil;
-  data->__output_big = Qnil;
-  data->__parent = Qnil;
-  data->__index = Qnil;
-  data->__position = Qnil;
-  data->__cur_position = Qnil;
-  cStructure_restore_context(self);
-  return Qnil;
+  return cStructure_unset_state_mode(self, 1);
 }
 
 static inline VALUE cStructure_decode_expression_ctx(VALUE self, libbin_ctx_t *ctx, VALUE expression) {
@@ -973,6 +1002,13 @@ static VALUE cStructure_decode_expression(VALUE self, VALUE expression) {
   return cStructure_decode_expression_ctx(self, data->active_ctx, expression);
 }
 
+static inline void cStructure_raise_validation_error(VALUE msg, ptrdiff_t field_start) {
+  VALUE exc = rb_exc_new_str(eLibBinValidationError, msg);
+  if (field_start >= 0)
+    rb_ivar_set(exc, id_ivar_offset, LL2NUM(field_start));
+  rb_exc_raise(exc);
+}
+
 static inline VALUE cStructure_decode_expect_ctx(VALUE self, libbin_ctx_t *ctx, VALUE expect, VALUE val, ptrdiff_t field_start) {
   if (NIL_P(expect))
     return val;
@@ -980,21 +1016,12 @@ static inline VALUE cStructure_decode_expect_ctx(VALUE self, libbin_ctx_t *ctx, 
     libbin_ctx_sync_to_ruby(ctx);
     VALUE ok = rb_funcall_with_block(self, id_instance_exec, 1, &val, expect);
     libbin_ctx_sync_from_ruby(ctx);
-    if (!RTEST(ok)) {
-      VALUE msg = rb_sprintf("could not validate field value: %"PRIsVALUE, val);
-      VALUE exc = rb_exc_new_str(eLibBinValidationError, msg);
-      if (field_start >= 0)
-        rb_ivar_set(exc, id_ivar_offset, LL2NUM(field_start));
-      rb_exc_raise(exc);
-    }
-  } else {
-    if (!RTEST(rb_equal(expect, val))) {
-      VALUE msg = rb_sprintf("could not validate field value: %"PRIsVALUE" expected: %"PRIsVALUE, val, expect);
-      VALUE exc = rb_exc_new_str(eLibBinValidationError, msg);
-      if (field_start >= 0)
-        rb_ivar_set(exc, id_ivar_offset, LL2NUM(field_start));
-      rb_exc_raise(exc);
-    }
+    if (!RTEST(ok))
+      cStructure_raise_validation_error(rb_sprintf("could not validate field value: %"PRIsVALUE, val), field_start);
+  } else if (!RTEST(rb_equal(expect, val))) {
+    cStructure_raise_validation_error(
+      rb_sprintf("could not validate field value: %"PRIsVALUE" expected: %"PRIsVALUE, val, expect),
+      field_start);
   }
   return val;
 }
@@ -1602,16 +1629,9 @@ static inline void cStructure_load_fields_ctx(VALUE self, libbin_ctx_t *ctx, uin
   int use_ivar = !(flags & LIBBIN_OVR_ACCESSORS);
   int use_fast_field = !(flags & LIBBIN_OVR_LOAD_FIELD);
 
-  size_t depth = ctx->frame_depth;
   VALUE fidx = ctx->pending_index;
   ctx->pending_index = Qnil;
-  if (depth < LIBBIN_MAX_FRAMES) {
-    ctx->frames[depth].self = self;
-    ctx->frames[depth].field = Qnil;
-    ctx->frames[depth].index = fidx;
-    ctx->frames[depth].mode = 0;
-    ctx->frame_depth = depth + 1;
-  }
+  size_t depth = libbin_ctx_push_frame(ctx, self, 0, fidx);
   for (long i = 0; i < RARRAY_LEN(fields); i++) {
     VALUE field = rb_ary_entry(fields, i);
     if (depth < LIBBIN_MAX_FRAMES)
@@ -1641,8 +1661,7 @@ static inline void cStructure_load_fields_ctx(VALUE self, libbin_ctx_t *ctx, uin
     if (RTEST(stride))
       libbin_apply_stride(self, ctx, flags, 0, stride);
   }
-  if (depth < LIBBIN_MAX_FRAMES)
-    ctx->frame_depth = depth;
+  libbin_ctx_pop_frame(ctx, depth);
 }
 
 static inline void cStructure_dump_fields_ctx(VALUE self, libbin_ctx_t *ctx, uint32_t flags) {
@@ -1655,16 +1674,9 @@ static inline void cStructure_dump_fields_ctx(VALUE self, libbin_ctx_t *ctx, uin
   int use_ivar = !(flags & LIBBIN_OVR_ACCESSORS);
   int use_fast_field = !(flags & LIBBIN_OVR_DUMP_FIELD);
 
-  size_t depth = ctx->frame_depth;
   VALUE fidx = ctx->pending_index;
   ctx->pending_index = Qnil;
-  if (depth < LIBBIN_MAX_FRAMES) {
-    ctx->frames[depth].self = self;
-    ctx->frames[depth].field = Qnil;
-    ctx->frames[depth].index = fidx;
-    ctx->frames[depth].mode = 1;
-    ctx->frame_depth = depth + 1;
-  }
+  size_t depth = libbin_ctx_push_frame(ctx, self, 1, fidx);
   for (long i = 0; i < RARRAY_LEN(fields); i++) {
     VALUE field = rb_ary_entry(fields, i);
     if (depth < LIBBIN_MAX_FRAMES)
@@ -1694,8 +1706,7 @@ static inline void cStructure_dump_fields_ctx(VALUE self, libbin_ctx_t *ctx, uin
     if (RTEST(stride))
       libbin_apply_stride(self, ctx, flags, 1, stride);
   }
-  if (depth < LIBBIN_MAX_FRAMES)
-    ctx->frame_depth = depth;
+  libbin_ctx_pop_frame(ctx, depth);
 }
 
 static inline void cStructure_convert_fields_ctx(VALUE self, libbin_ctx_t *ctx, uint32_t flags) {
@@ -1708,16 +1719,9 @@ static inline void cStructure_convert_fields_ctx(VALUE self, libbin_ctx_t *ctx, 
   int use_ivar = !(flags & LIBBIN_OVR_ACCESSORS);
   int use_fast_field = !(flags & LIBBIN_OVR_CONVERT_FIELD);
 
-  size_t depth = ctx->frame_depth;
   VALUE fidx = ctx->pending_index;
   ctx->pending_index = Qnil;
-  if (depth < LIBBIN_MAX_FRAMES) {
-    ctx->frames[depth].self = self;
-    ctx->frames[depth].field = Qnil;
-    ctx->frames[depth].index = fidx;
-    ctx->frames[depth].mode = 2;
-    ctx->frame_depth = depth + 1;
-  }
+  size_t depth = libbin_ctx_push_frame(ctx, self, 2, fidx);
   for (long i = 0; i < RARRAY_LEN(fields); i++) {
     VALUE field = rb_ary_entry(fields, i);
     if (depth < LIBBIN_MAX_FRAMES)
@@ -1747,8 +1751,7 @@ static inline void cStructure_convert_fields_ctx(VALUE self, libbin_ctx_t *ctx, 
     if (RTEST(stride))
       libbin_apply_stride(self, ctx, flags, 2, stride);
   }
-  if (depth < LIBBIN_MAX_FRAMES)
-    ctx->frame_depth = depth;
+  libbin_ctx_pop_frame(ctx, depth);
 }
 
 struct top_fields_args {
@@ -1793,11 +1796,7 @@ static VALUE cStructure_load_fields(VALUE self) {
     return self;
   }
   libbin_ctx_t ctx;
-  libbin_io_init(&ctx.in_io, data->__input, 0);
-  ctx.pending_index = Qnil;
-  ctx.has_in = 1;
-  ctx.has_out = 0;
-  ctx.frame_depth = 0;
+  libbin_ctx_init_load(&ctx, data->__input);
   data->active_ctx = &ctx;
   struct top_fields_args args = { self, &ctx, flags, 0 };
   rb_ensure(top_fields_rescue_wrapper, (VALUE)&args, top_fields_ensure, (VALUE)&args);
@@ -1815,11 +1814,7 @@ static VALUE cStructure_dump_fields(VALUE self) {
     return self;
   }
   libbin_ctx_t ctx;
-  libbin_io_init(&ctx.out_io, data->__output, 1);
-  ctx.pending_index = Qnil;
-  ctx.has_in = 0;
-  ctx.has_out = 1;
-  ctx.frame_depth = 0;
+  libbin_ctx_init_dump(&ctx, data->__output);
   data->active_ctx = &ctx;
   struct top_fields_args args = { self, &ctx, flags, 1 };
   rb_ensure(top_fields_rescue_wrapper, (VALUE)&args, top_fields_ensure, (VALUE)&args);
@@ -1837,17 +1832,7 @@ static VALUE cStructure_convert_fields(VALUE self) {
     return self;
   }
   libbin_ctx_t ctx;
-  if (data->__input == data->__output) {
-    libbin_io_init_generic(&ctx.in_io, data->__input, 0);
-    libbin_io_init_generic(&ctx.out_io, data->__output, 1);
-  } else {
-    libbin_io_init(&ctx.in_io, data->__input, 0);
-    libbin_io_init(&ctx.out_io, data->__output, 1);
-  }
-  ctx.pending_index = Qnil;
-  ctx.has_in = 1;
-  ctx.has_out = 1;
-  ctx.frame_depth = 0;
+  libbin_ctx_init_convert(&ctx, data->__input, data->__output);
   data->active_ctx = &ctx;
   struct top_fields_args args = { self, &ctx, flags, 2 };
   rb_ensure(top_fields_rescue_wrapper, (VALUE)&args, top_fields_ensure, (VALUE)&args);
@@ -1896,16 +1881,9 @@ static VALUE cStructure_load_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_big
   if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_LOAD_MASK) && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     VALUE fields = rb_attr_get(klass, id_fields);
     int ibig = RTEST(input_big);
-    size_t depth = ctx->frame_depth;
     VALUE fidx = !NIL_P(index) ? index : ctx->pending_index;
     ctx->pending_index = Qnil;
-    if (depth < LIBBIN_MAX_FRAMES) {
-      ctx->frames[depth].self = self;
-      ctx->frames[depth].field = Qnil;
-      ctx->frames[depth].index = fidx;
-      ctx->frames[depth].mode = 0;
-      ctx->frame_depth = depth + 1;
-    }
+    size_t depth = libbin_ctx_push_frame(ctx, self, 0, fidx);
     for (long i = 0; i < RARRAY_LEN(fields); i++) {
       VALUE field = rb_ary_entry(fields, i);
       if (depth < LIBBIN_MAX_FRAMES)
@@ -1916,8 +1894,7 @@ static VALUE cStructure_load_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_big
       if (!NIL_P(fd->name))
         rb_ivar_set(self, fd->ivar, val);
     }
-    if (depth < LIBBIN_MAX_FRAMES)
-      ctx->frame_depth = depth;
+    libbin_ctx_pop_frame(ctx, depth);
     return self;
   }
   if (!(flags & (LIBBIN_OVR_SET_LOAD | LIBBIN_OVR_LOAD_FIELDS))) {
@@ -1949,16 +1926,9 @@ static VALUE cStructure_dump_fast(VALUE self, libbin_ctx_t *ctx, VALUE output_bi
   if ((flags & LIBBIN_ALL_SCALAR_LEAF) && !(flags & LIBBIN_FAST_DUMP_MASK) && !LIBBIN_ATOMIC_LOAD(&libbin_scalar_overridden)) {
     VALUE fields = rb_attr_get(klass, id_fields);
     int obig = RTEST(output_big);
-    size_t depth = ctx->frame_depth;
     VALUE fidx = !NIL_P(index) ? index : ctx->pending_index;
     ctx->pending_index = Qnil;
-    if (depth < LIBBIN_MAX_FRAMES) {
-      ctx->frames[depth].self = self;
-      ctx->frames[depth].field = Qnil;
-      ctx->frames[depth].index = fidx;
-      ctx->frames[depth].mode = 1;
-      ctx->frame_depth = depth + 1;
-    }
+    size_t depth = libbin_ctx_push_frame(ctx, self, 1, fidx);
     for (long i = 0; i < RARRAY_LEN(fields); i++) {
       VALUE field = rb_ary_entry(fields, i);
       if (depth < LIBBIN_MAX_FRAMES)
@@ -1968,8 +1938,7 @@ static VALUE cStructure_dump_fast(VALUE self, libbin_ctx_t *ctx, VALUE output_bi
       VALUE val = NIL_P(fd->name) ? Qnil : rb_ivar_get(self, fd->ivar);
       libbin_scalar_dump_fast((libbin_scalar_kind_t)fd->scalar_kind, val, &ctx->out_io, obig, fd->length);
     }
-    if (depth < LIBBIN_MAX_FRAMES)
-      ctx->frame_depth = depth;
+    libbin_ctx_pop_frame(ctx, depth);
     return self;
   }
   if (!(flags & (LIBBIN_OVR_SET_DUMP | LIBBIN_OVR_DUMP_FIELDS))) {
@@ -2002,16 +1971,9 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
     VALUE fields = rb_attr_get(klass, id_fields);
     int ibig = RTEST(input_big);
     int obig = RTEST(output_big);
-    size_t depth = ctx->frame_depth;
     VALUE fidx = !NIL_P(index) ? index : ctx->pending_index;
     ctx->pending_index = Qnil;
-    if (depth < LIBBIN_MAX_FRAMES) {
-      ctx->frames[depth].self = self;
-      ctx->frames[depth].field = Qnil;
-      ctx->frames[depth].index = fidx;
-      ctx->frames[depth].mode = 2;
-      ctx->frame_depth = depth + 1;
-    }
+    size_t depth = libbin_ctx_push_frame(ctx, self, 2, fidx);
     for (long i = 0; i < RARRAY_LEN(fields); i++) {
       VALUE field = rb_ary_entry(fields, i);
       if (depth < LIBBIN_MAX_FRAMES)
@@ -2022,8 +1984,7 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
       if (!NIL_P(fd->name))
         rb_ivar_set(self, fd->ivar, val);
     }
-    if (depth < LIBBIN_MAX_FRAMES)
-      ctx->frame_depth = depth;
+    libbin_ctx_pop_frame(ctx, depth);
     return self;
   }
   if (!(flags & (LIBBIN_OVR_SET_CONVERT | LIBBIN_OVR_CONVERT_FIELDS))) {
@@ -2097,11 +2058,7 @@ static VALUE cStructure_load(int argc, VALUE *argv, VALUE self) {
       return self;
     }
     libbin_ctx_t ctx;
-    libbin_io_init(&ctx.in_io, input, 0);
-    ctx.pending_index = Qnil;
-    ctx.has_in = 1;
-    ctx.has_out = 0;
-    ctx.frame_depth = 0;
+    libbin_ctx_init_load(&ctx, input);
     struct top_inst_args args = { self, &ctx, input_big, Qnil, parent, index, flags, 0 };
     rb_ensure(top_inst_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
     return self;
@@ -2132,11 +2089,7 @@ static VALUE cStructure_dump(int argc, VALUE *argv, VALUE self) {
       return self;
     }
     libbin_ctx_t ctx;
-    libbin_io_init(&ctx.out_io, output, 1);
-    ctx.pending_index = Qnil;
-    ctx.has_in = 0;
-    ctx.has_out = 1;
-    ctx.frame_depth = 0;
+    libbin_ctx_init_dump(&ctx, output);
     struct top_inst_args args = { self, &ctx, Qnil, output_big, parent, index, flags, 1 };
     rb_ensure(top_inst_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
     return self;
@@ -2167,17 +2120,7 @@ static VALUE cStructure_convert(int argc, VALUE *argv, VALUE self) {
       return self;
     }
     libbin_ctx_t ctx;
-    if (input == output) {
-      libbin_io_init_generic(&ctx.in_io, input, 0);
-      libbin_io_init_generic(&ctx.out_io, output, 1);
-    } else {
-      libbin_io_init(&ctx.in_io, input, 0);
-      libbin_io_init(&ctx.out_io, output, 1);
-    }
-    ctx.pending_index = Qnil;
-    ctx.has_in = 1;
-    ctx.has_out = 1;
-    ctx.frame_depth = 0;
+    libbin_ctx_init_convert(&ctx, input, output);
     struct top_inst_args args = { self, &ctx, input_big, output_big, parent, index, flags, 2 };
     rb_ensure(top_inst_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
     return self;
@@ -2439,11 +2382,7 @@ static VALUE cStructure_singl_load(int argc, VALUE *argv, VALUE self) {
     return res;
   }
   libbin_ctx_t ctx;
-  libbin_io_init(&ctx.in_io, input, 0);
-  ctx.pending_index = Qnil;
-  ctx.has_in = 1;
-  ctx.has_out = 0;
-  ctx.frame_depth = 0;
+  libbin_ctx_init_load(&ctx, input);
   struct top_singl_args args = { self, Qnil, &ctx, input_big, Qnil, parent, index, length, flags, 0 };
   return rb_ensure(top_singl_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
 }
@@ -2462,11 +2401,7 @@ static VALUE cStructure_singl_dump(int argc, VALUE *argv, VALUE self) {
     return res;
   }
   libbin_ctx_t ctx;
-  libbin_io_init(&ctx.out_io, output, 1);
-  ctx.pending_index = Qnil;
-  ctx.has_in = 0;
-  ctx.has_out = 1;
-  ctx.frame_depth = 0;
+  libbin_ctx_init_dump(&ctx, output);
   struct top_singl_args args = { self, value, &ctx, Qnil, output_big, parent, index, length, flags, 1 };
   return rb_ensure(top_singl_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
 }
@@ -2487,17 +2422,7 @@ static VALUE cStructure_singl_convert(int argc, VALUE *argv, VALUE self) {
     return res;
   }
   libbin_ctx_t ctx;
-  if (input == output) {
-    libbin_io_init_generic(&ctx.in_io, input, 0);
-    libbin_io_init_generic(&ctx.out_io, output, 1);
-  } else {
-    libbin_io_init(&ctx.in_io, input, 0);
-    libbin_io_init(&ctx.out_io, output, 1);
-  }
-  ctx.pending_index = Qnil;
-  ctx.has_in = 1;
-  ctx.has_out = 1;
-  ctx.frame_depth = 0;
+  libbin_ctx_init_convert(&ctx, input, output);
   struct top_singl_args args = { self, Qnil, &ctx, input_big, output_big, parent, index, length, flags, 2 };
   return rb_ensure(top_singl_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
 }

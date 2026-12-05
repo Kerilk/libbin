@@ -1,6 +1,4 @@
-[ '../lib', 'lib', '../ext/libbin', 'ext/libbin' ].each { |d| $:.unshift(d) if File::directory?(d) }
-require 'minitest/autorun'
-require 'libbin'
+require_relative 'helper'
 warn_level = $VERBOSE
 $VERBOSE = nil
 require 'float-formats'

@@ -135,10 +135,6 @@ module LibBin
     def self.inherited(subclass)
       subclass.send(:set_fields_array, @fields ? @fields : [])
       subclass.instance_variable_set(:@stride, defined?(@stride) ? @stride : nil)
-      pa = defined?(@promoted_accessors) && @promoted_accessors ? @promoted_accessors.dup : []
-      pa.freeze
-      Ractor.make_shareable(pa) if defined?(Ractor)
-      subclass.instance_variable_set(:@promoted_accessors, pa)
     end
 
     # @!visibility private
