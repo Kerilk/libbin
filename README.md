@@ -282,6 +282,40 @@ class Entry < LibBin::Structure
 end
 ```
 
+### Inline & Anonymous Structures (`struct` and nameless `field`)
+
+Use `struct` to define inline nested structures (named or anonymous) — including inside `union` for multi-field union branches — and use nameless `field` (or `struct`/`union`) to embed shared definitions without an extra accessor indirection:
+
+```ruby
+class CommonHeader < LibBin::Structure
+  uint16 :magic
+  uint16 :version
+end
+
+# Anonymous struct inside a Union (C11 style)
+class PointerPayload < LibBin::Union
+  struct do
+    uint32_le :pmclass
+    uint16_le :pmenum
+  end
+  uint32_le :btype
+end
+
+# Factor shared layouts via nameless embedding, group optional fields anonymously,
+# or declare named inline sub-structs:
+class Packet < LibBin::Structure
+  field CommonHeader                       # promotes :magic and :version directly onto Packet
+  struct :meta do                          # named inline sub-structure (packet.meta.flags)
+    uint32 :flags
+  end
+  struct condition: 'version >= 2' do      # conditional group with promoted accessors
+    uint32 :extra_a
+    uint32 :extra_b
+  end
+  field PointerPayload                     # promotes :pmclass, :pmenum, :btype onto Packet
+end
+```
+
 ### Tagged Dispatch (`choice`)
 
 Use `choice` to select a field's type from a tag field, expression, or `Proc`:

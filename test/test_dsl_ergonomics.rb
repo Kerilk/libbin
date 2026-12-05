@@ -532,6 +532,123 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal([0x5566, 0x0304].pack("n2"), out_be)
   end
 
+  def test_anonymous_and_named_struct_and_nameless_field_embedding
+    # 1. Anonymous struct inside Union (C11 PointerBase pattern)
+    ptr_union = Class.new(LibBin::Union) do
+      struct do
+        uint32_le :pmclass
+        uint16_le :pmenum
+      end
+      uint32_le :btype
+    end
+    assert_equal(6, ptr_union.union_size)
+
+    raw_u = [0x11223344, 0x5566].pack("V v")
+    u = ptr_union.load(raw_u, false)
+    assert_equal(0x11223344, u.pmclass)
+    assert_equal(0x5566, u.pmenum)
+    assert_equal(0x11223344, u.btype)
+
+    u.pmenum = 0x7788
+    assert_equal(0x11223344, u.pmclass)
+    assert_equal(0x7788, u.pmenum)
+    out_u = "".b
+    ptr_union.dump(u, out_u, true)
+    assert_equal([0x11223344, 0x5566].pack("Vv"), raw_u)
+    assert_equal([0x11223344, 0x7788].pack("Vv"), out_u)
+
+    # 2. Named inline struct + conditional anonymous struct inside Structure
+    sub_pair = Class.new(LibBin::Structure) do
+      uint16 :lo
+      uint16 :hi
+    end
+    pkt = Class.new(LibBin::Structure) do
+      struct :hdr do
+        uint8 :version
+        uint8 :flags
+      end
+      struct condition: 'hdr\version >= 2' do
+        uint16 :ext_a
+        uint16 :ext_b
+      end
+      struct :entries, count: 'hdr\flags' do
+        uint16 :val
+      end
+    end
+
+    raw_v1 = [1, 2, 100, 200].pack("C2 v2")
+    p1 = pkt.load(raw_v1, false)
+    assert_equal(1, p1.hdr.version)
+    assert_nil(p1.ext_a)
+    assert_nil(p1.ext_b)
+    assert_equal([100, 200], p1.entries.map(&:val))
+    assert_equal(["hdr.version", "hdr.flags", "entries[0].val", "entries[1].val"], p1.__shape.leaves.map(&:path))
+
+    raw_v2 = [2, 1, 0x1234, 0x5678, 999].pack("C2 v3")
+    p2 = pkt.load(raw_v2, false)
+    assert_equal(0x1234, p2.ext_a)
+    assert_equal(0x5678, p2.ext_b)
+    assert_equal([999], p2.entries.map(&:val))
+    # Anonymous struct fields appear cleanly at enclosing scope in shape helpers
+    assert_equal(["hdr.version", "hdr.flags", "ext_a", "ext_b", "entries[0].val"], p2.__shape.leaves.map(&:path))
+    assert_equal([], p2.__shape.overlaps)
+    assert_includes(p2.__shape.to_table, "ext_a")
+    refute_includes(p2.__shape.to_table, "__anon_")
+
+    out_v2 = "".b
+    pkt.dump(p2, out_v2, false)
+    assert_equal(raw_v2, out_v2)
+
+    # 3. Nameless field / struct / union inclusion of factored classes + transitive embedding
+    common_hdr = Class.new(LibBin::Structure) do
+      uint16 :magic
+      union do
+        uint32 :tag_i
+        float  :tag_f
+      end
+    end
+    container = Class.new(LibBin::Structure) do
+      field common_hdr
+      struct sub_pair
+      union ptr_union
+    end
+
+    c = container.new
+    c.magic = 0xabcd
+    c.tag_f = 1.0
+    c.lo = 11
+    c.hi = 22
+    c.pmclass = 33
+    c.pmenum = 44
+
+    c_out = "".b
+    container.dump(c, c_out, false)
+    c2 = container.load(c_out, false)
+    assert_equal(0xabcd, c2.magic)
+    assert_equal(0x3f800000, c2.tag_i)
+    assert_in_delta(1.0, c2.tag_f, 1e-6)
+    assert_equal(11, c2.lo)
+    assert_equal(22, c2.hi)
+    assert_equal(33, c2.pmclass)
+    assert_equal(44, c2.pmenum)
+
+    # 4. Union containing nested Structure inside anonymous struct (recursive sample_instance sizing)
+    nested_union = Class.new(LibBin::Union) do
+      struct do
+        field :pair, sub_pair
+        uint16 :tail
+      end
+      uint32 :raw32
+    end
+    assert_equal(6, nested_union.union_size)
+
+    # 5. Error checks on invalid anonymous embeds / 1-arg field
+    assert_raises(ArgumentError) { Class.new(LibBin::Structure) { field :only_name } }
+    assert_raises(ArgumentError) { Class.new(LibBin::Structure) { struct(count: 2) { uint8 :x } } }
+    assert_raises(ArgumentError) { Class.new(LibBin::Structure) { union(length: 2) { uint8 :x } } }
+    assert_raises(ArgumentError) { Class.new(LibBin::Structure) { field(nil, sub_pair, count: 2) } }
+  end
+
   def test_choice_symbol_string_proc_range_nil_and_sequence
     sub_a = Class.new(LibBin::Structure) { uint16 :v }
     sub_b = Class.new(LibBin::Structure) { uint32 :v }

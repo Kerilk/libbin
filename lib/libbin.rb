@@ -51,6 +51,7 @@ module LibBin
     def self.inherited(subclass)
       subclass.instance_variable_set(:@fields, @fields ? @fields.dup : [])
       subclass.instance_variable_set(:@stride, defined?(@stride) ? @stride : nil)
+      subclass.instance_variable_set(:@promoted_accessors, defined?(@promoted_accessors) && @promoted_accessors ? @promoted_accessors.dup : [])
     end
 
     # @!visibility private
