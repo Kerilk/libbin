@@ -11,6 +11,6 @@ extern VALUE cDataShape;
 extern VALUE cDataRange;
 extern VALUE cStructure;
 
-void define_cScalar();
+void define_cScalar(void);
 
 #endif

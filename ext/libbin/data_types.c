@@ -1,3 +1,4 @@
+#include <string.h>
 #include "ruby.h"
 #include "./libbin_c.h"
 
@@ -24,9 +25,12 @@ static VALUE CLASS ## _size(int argc, VALUE* argv, VALUE self) {   \
   (void)self;                                                      \
   VALUE length;                                                    \
   rb_scan_args(argc, argv, "05", NULL, NULL, NULL, NULL, &length); \
-  if (RTEST(length))                                               \
-    return ULL2NUM(sizeof(MAPPED_TYPE)*NUM2ULL(length));           \
-  else                                                             \
+  if (RTEST(length)) {                                             \
+    long n = NUM2LONG(length);                                     \
+    if (n < 0)                                                     \
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", n); \
+    return ULL2NUM(sizeof(MAPPED_TYPE) * (size_t)n);               \
+  } else                                                           \
     return INT2FIX(sizeof(MAPPED_TYPE));                           \
 }
 
@@ -44,20 +48,28 @@ static VALUE CLASS ## _shape(int argc, VALUE* argv, VALUE self) {               
     kind = cDataShape;                                                                       \
   if (NIL_P(length))                                                                         \
     length = INT2FIX(1);                                                                     \
+  long long len = NUM2LL(length);                                                            \
+  if (len < 0)                                                                               \
+    rb_raise(rb_eArgError, "length must be non-negative: %lld", len);                        \
   VALUE args[] = {  previous_offset,                                                         \
-    LL2NUM(NUM2LL(previous_offset) - 1 + NUM2LL(length) * (ptrdiff_t)sizeof(MAPPED_TYPE)) }; \
+    LL2NUM(NUM2LL(previous_offset) - 1 + len * (ptrdiff_t)sizeof(MAPPED_TYPE)) };            \
   return rb_class_new_instance(2, args, kind);                                               \
 }
 
-#define MAKE_LOAD_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT) \
-do {                                                              \
-  if (RTEST(length)) {                                            \
-    res = rb_ary_new_capa(n);                                     \
-    long i = 0;                                                   \
-    for (MAPPED_TYPE *p = data; p != data + n; p++, i++)          \
-       rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(*p)));    \
-  } else                                                          \
-    res = RUBY_CONVERT(NATIVE_CONVERT(*data));                    \
+#define MAKE_LOAD_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)              \
+do {                                                                           \
+  if (RTEST(length)) {                                                         \
+    res = rb_ary_new_capa(n);                                                  \
+    for (long i = 0; i < n; i++) {                                             \
+      MAPPED_TYPE elem;                                                        \
+      memcpy(&elem, data + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE)); \
+      rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                \
+    }                                                                          \
+  } else {                                                                     \
+    MAPPED_TYPE elem;                                                          \
+    memcpy(&elem, data, sizeof(MAPPED_TYPE));                                  \
+    res = RUBY_CONVERT(NATIVE_CONVERT(elem));                                  \
+  }                                                                            \
 } while (0)
 
 #define MAKE_LOAD_ENDIAN(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)        \
@@ -83,14 +95,16 @@ static VALUE CLASS ## _load(int argc, VALUE* argv, VALUE self) {               \
     input_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);             \
   unsigned little = RTEST(input_big) ? 0 : 1;                                  \
   long n = RTEST(length) ? NUM2LONG(length) : 1;                               \
-  size_t cnt = sizeof(MAPPED_TYPE) * n;                                        \
+  if (n < 0)                                                                   \
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", n);             \
+  size_t cnt = sizeof(MAPPED_TYPE) * (size_t)n;                                \
   VALUE res;                                                                   \
   VALUE str = rb_funcall(input, id_read, 1, ULL2NUM(cnt));                     \
-  if (NIL_P(str) || RSTRING_LEN(str) < (long)cnt)                              \
+  if (NIL_P(str) || (size_t)RSTRING_LEN(str) < cnt)                            \
     rb_raise(rb_eRuntimeError,                                                 \
         "could not read enough data: got %ld needed %zu",                      \
-        NIL_P(str) ? 0 : RSTRING_LEN(str), cnt);                               \
-  MAPPED_TYPE *data = (MAPPED_TYPE *)RSTRING_PTR(str);                         \
+        NIL_P(str) ? 0L : RSTRING_LEN(str), cnt);                              \
+  const char *data = RSTRING_PTR(str);                                         \
   LOAD(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT);                             \
   RB_GC_GUARD(str);                                                            \
   return res;                                                                  \
@@ -98,12 +112,16 @@ static VALUE CLASS ## _load(int argc, VALUE* argv, VALUE self) {               \
 
 #define MAKE_DUMP_LOOP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT)           \
 do {                                                                        \
-  if (RTEST(length))                                                        \
+  if (RTEST(length)) {                                                      \
+    Check_Type(value, T_ARRAY);                                             \
+    if (RARRAY_LEN(value) < n)                                              \
+      rb_raise(rb_eArgError, "array too short for length: got %ld needed %ld", \
+          RARRAY_LEN(value), n);                                            \
     for (long i = 0; i < n; i++) {                                          \
       MAPPED_TYPE v = NATIVE_CONVERT(RUBY_CONVERT(rb_ary_entry(value, i))); \
       rb_str_cat(str, (char *)&v, sizeof(MAPPED_TYPE));                     \
     }                                                                       \
-  else {                                                                    \
+  } else {                                                                  \
     MAPPED_TYPE v = NATIVE_CONVERT(RUBY_CONVERT(value));                    \
     rb_str_cat(str, (char *)&v, sizeof(MAPPED_TYPE));                       \
   }                                                                         \
@@ -133,7 +151,9 @@ static VALUE CLASS ## _dump(int argc, VALUE* argv, VALUE self) {                
     output_big = rb_funcall(mLibBin, rb_intern("default_big?"), 0);                  \
   unsigned little = RTEST(output_big) ? 0 : 1;                                       \
   long n = RTEST(length) ? NUM2LONG(length) : 1;                                     \
-  size_t cnt = sizeof(MAPPED_TYPE) * n;                                              \
+  if (n < 0)                                                                         \
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", n);                   \
+  size_t cnt = sizeof(MAPPED_TYPE) * (size_t)n;                                      \
   VALUE str = rb_str_buf_new((long)cnt);                                             \
   DUMP(MAPPED_TYPE, RUBY_CONVERT, NATIVE_CONVERT);                                   \
   rb_funcall(output, id_write, 1, str);                                              \
@@ -142,18 +162,32 @@ static VALUE CLASS ## _dump(int argc, VALUE* argv, VALUE self) {                
 
 #define MAKE_CONVERT_LOOP(MAPPED_TYPE, MAPPED_SWAP, SWAP_COND, RUBY_CONVERT, NATIVE_CONVERT) \
 do {                                                                                         \
+  if (SWAP_COND) {                                                                           \
+    if (OBJ_FROZEN(str))                                                                     \
+      str = rb_str_dup(str);                                                                 \
+    else                                                                                     \
+      rb_str_modify(str);                                                                    \
+  }                                                                                          \
+  char *data = RSTRING_PTR(str);                                                             \
   if (RTEST(length)) {                                                                       \
     res = rb_ary_new_capa(n);                                                                \
-    long i = 0;                                                                              \
-    for (MAPPED_TYPE *p = data; p != data + n; p++, i++) {                                   \
-      rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(*p)));                                \
-      if (SWAP_COND)                                                                         \
-        *p = MAPPED_SWAP(*p);                                                                \
+    for (long i = 0; i < n; i++) {                                                           \
+      MAPPED_TYPE elem;                                                                      \
+      memcpy(&elem, data + (size_t)i * sizeof(MAPPED_TYPE), sizeof(MAPPED_TYPE));            \
+      rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                              \
+      if (SWAP_COND) {                                                                       \
+        elem = MAPPED_SWAP(elem);                                                            \
+        memcpy(data + (size_t)i * sizeof(MAPPED_TYPE), &elem, sizeof(MAPPED_TYPE));          \
+      }                                                                                      \
     }                                                                                        \
   } else {                                                                                   \
-    res = RUBY_CONVERT(NATIVE_CONVERT(*data));                                               \
-    if (SWAP_COND)                                                                           \
-      *data = MAPPED_SWAP(*data);                                                            \
+    MAPPED_TYPE elem;                                                                        \
+    memcpy(&elem, data, sizeof(MAPPED_TYPE));                                                \
+    res = RUBY_CONVERT(NATIVE_CONVERT(elem));                                                \
+    if (SWAP_COND) {                                                                         \
+      elem = MAPPED_SWAP(elem);                                                              \
+      memcpy(data, &elem, sizeof(MAPPED_TYPE));                                              \
+    }                                                                                        \
   }                                                                                          \
 } while(0)
 
@@ -186,21 +220,23 @@ static VALUE CLASS ## _convert(int argc, VALUE* argv, VALUE self) {             
     output_big = little_input ? Qtrue : Qfalse;                                                            \
   unsigned little_output = RTEST(output_big) ? 0 : 1;                                                      \
   long n = RTEST(length) ? NUM2LONG(length) : 1;                                                           \
-  size_t cnt = sizeof(MAPPED_TYPE) * n;                                                                    \
+  if (n < 0)                                                                                               \
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", n);                                         \
+  size_t cnt = sizeof(MAPPED_TYPE) * (size_t)n;                                                            \
   VALUE res;                                                                                               \
   VALUE str = rb_funcall(input, id_read, 1, ULL2NUM(cnt));                                                 \
-  if (NIL_P(str)  || RSTRING_LEN(str) < (long)cnt)                                                         \
+  if (NIL_P(str) || (size_t)RSTRING_LEN(str) < cnt)                                                        \
     rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu",                           \
-        NIL_P(str) ? 0 : RSTRING_LEN(str), cnt);                                                           \
-  MAPPED_TYPE *data = (MAPPED_TYPE *)RSTRING_PTR(str);                                                     \
+        NIL_P(str) ? 0L : RSTRING_LEN(str), cnt);                                                          \
   CONVERT(MAPPED_TYPE, MAPPED_SWAP, RUBY_CONVERT, NATIVE_CONVERT);                                         \
   rb_funcall(output, id_write, 1, str);                                                                    \
+  RB_GC_GUARD(str);                                                                                        \
   return res;                                                                                              \
 }
 
 #define MAKE_CLASS_DEFINE(CLASS_NAME, CLASS)                                  \
-static void define_ ## CLASS() {                                              \
-  CLASS = rb_define_class_under(cStructure, #CLASS_NAME, cScalar);        \
+static void define_ ## CLASS(void) {                                          \
+  CLASS = rb_define_class_under(cStructure, #CLASS_NAME, cScalar);            \
   rb_define_singleton_method(CLASS, "align", CLASS ## _align, 0);             \
   rb_define_singleton_method(CLASS, "size", CLASS ## _size, -1);              \
   rb_define_singleton_method(CLASS, "shape", CLASS ## _shape, -1);            \
@@ -386,10 +422,14 @@ static VALUE cStr_shape(int argc, VALUE* argv, VALUE self) {
   if (NIL_P(kind))
     kind = cDataShape;
   if (NIL_P(length)) {
+    Check_Type(value, T_STRING);
     VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) - 1 + RSTRING_LEN(value)) };
     return rb_class_new_instance(2, args, kind);
   } else {
-    VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) - 1 + NUM2LL(length)) };
+    long long len = NUM2LL(length);
+    if (len < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %lld", len);
+    VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) - 1 + len) };
     return rb_class_new_instance(2, args, kind);
   }
 }
@@ -402,10 +442,14 @@ static VALUE cStr_load(int argc, VALUE* argv, VALUE self) {
   if (NIL_P(length))
     return rb_funcall(input, rb_intern("readline"), 1, rb_str_new_static("", 1));
   else {
+    long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
     VALUE str = rb_funcall(input, id_read, 1, length);
-    if (NIL_P(str) || RSTRING_LEN(str) < NUM2LONG(length))
+    if (NIL_P(str) || RSTRING_LEN(str) < l)
       rb_raise(rb_eRuntimeError,
-        "could not read enough data: got %ld needed %zu", RSTRING_LEN(str), NUM2LONG(length));
+        "could not read enough data: got %ld needed %zu",
+        NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
     return str;
   }
 }
@@ -416,10 +460,13 @@ static VALUE cStr_dump(int argc, VALUE* argv, VALUE self) {
   VALUE output;
   VALUE length;
   rb_scan_args(argc, argv, "24", &value, &output, NULL, NULL, NULL, &length);
+  Check_Type(value, T_STRING);
   if (NIL_P(length))
     rb_funcall(output, id_write, 1, value);
   else {
     long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
     long vl = RSTRING_LEN(value);
     VALUE str;
     if (vl > l)
@@ -427,8 +474,8 @@ static VALUE cStr_dump(int argc, VALUE* argv, VALUE self) {
     else {
       str = rb_str_buf_new(l);
       rb_str_cat(str, RSTRING_PTR(value), vl);
-      for (long i = 0; i < l - vl; i++)
-        rb_str_cat(str, "", 1);
+      rb_str_resize(str, l);
+      memset(RSTRING_PTR(str) + vl, 0, (size_t)(l - vl));
     }
     rb_funcall(output, id_write, 1, str);
   }
@@ -445,16 +492,20 @@ static VALUE cStr_convert(int argc, VALUE* argv, VALUE self) {
   if (NIL_P(length))
     str = rb_funcall(input, rb_intern("readline"), 1, rb_str_new_static("", 1));
   else {
+    long l = NUM2LONG(length);
+    if (l < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
     str = rb_funcall(input, id_read, 1, length);
-    if (NIL_P(str) || RSTRING_LEN(str) < NUM2LONG(length))
+    if (NIL_P(str) || RSTRING_LEN(str) < l)
       rb_raise(rb_eRuntimeError,
-        "could not read enough data: got %ld needed %zu", RSTRING_LEN(str), NUM2LONG(length));
+        "could not read enough data: got %ld needed %zu",
+        NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
   }
   rb_funcall(output, id_write, 1, str);
   return str;
 }
 
-static void define_cStr() {
+static void define_cStr(void) {
   cStr = rb_define_class_under(cStructure, "Str", cScalar);
   /**
    * Returns the alignement of the underlying character type.
@@ -530,7 +581,7 @@ static void define_cStr() {
   rb_define_singleton_method(cStr, "convert", cStr_convert, -1);
 }
 
-void define_cScalar() {
+void define_cScalar(void) {
   id_read = rb_intern("read");
   id_write = rb_intern("write");
   cScalar = rb_define_class_under(cStructure, "Scalar", rb_cObject);
