@@ -25,7 +25,7 @@ end
 Rake::TestTask.new(:test) do |t|
   t.libs << 'lib' << 'ext/libbin' << 'test'
   t.test_files = FileList['test/test_*.rb']
-  t.warning = false
+  t.warning = true
 end
 
 task test: :compile
