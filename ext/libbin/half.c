@@ -41,6 +41,7 @@
 //     guaranteed for future versions. 
 //
 
+#include <string.h>
 #include "half.h"
 
 // Load immediate
@@ -266,11 +267,9 @@ static inline uint16_t _uint16_sels( uint16_t test, uint16_t a, uint16_t b )
 static inline uint32_t _uint32_cntlz( uint32_t x )
 {
 #ifdef __GNUC__
-  /* NOTE: __builtin_clz is undefined for x == 0 */
-  /* On PowerPC, this will map to insn: cntlzw   */
-  /* On Pentium, this will map to insn: clz      */
-  uint32_t is_x_nez_msb = _uint32_neg( x );
-  uint32_t nlz          = __builtin_clz( x );
+  /* NOTE: __builtin_clz is undefined for x == 0; x | 1u avoids UB branchlessly */
+  uint32_t is_x_nez_msb = _uint32_or( x, _uint32_neg( x ) );
+  uint32_t nlz          = (uint32_t)__builtin_clz( x | 1u );
   uint32_t result       = _uint32_sels( is_x_nez_msb, nlz, 0x00000020 );
   return (result);
 #else
@@ -334,69 +333,111 @@ static inline uint16_t _uint16_cntlz( uint16_t x )
 #endif
 }
 
+static inline uint32_t _sel32( uint32_t cond, uint32_t a, uint32_t b )
+{
+  const uint32_t mask = -(uint32_t)(cond != 0);
+  return (a & mask) | (b & ~mask);
+}
+
+static inline uint64_t _sel64( uint64_t cond, uint64_t a, uint64_t b )
+{
+  const uint64_t mask = -(uint64_t)(cond != 0);
+  return (a & mask) | (b & ~mask);
+}
+
 uint16_t
 half_from_float( uint32_t f )
 {
-  const uint32_t one                        = _uint32_li( 0x00000001 );
-  const uint32_t f_s_mask                   = _uint32_li( 0x80000000 );
-  const uint32_t f_e_mask                   = _uint32_li( 0x7f800000 );
-  const uint32_t f_m_mask                   = _uint32_li( 0x007fffff );
-  const uint32_t f_m_hidden_bit             = _uint32_li( 0x00800000 );
-  const uint32_t f_m_round_bit              = _uint32_li( 0x00001000 );
-  const uint32_t f_snan_mask                = _uint32_li( 0x7fc00000 );
-  const uint32_t f_e_pos                    = _uint32_li( 0x00000017 );
-  const uint32_t h_e_pos                    = _uint32_li( 0x0000000a );
-  const uint32_t h_e_mask                   = _uint32_li( 0x00007c00 );
-  const uint32_t h_snan_mask                = _uint32_li( 0x00007e00 );
-  const uint32_t h_e_mask_value             = _uint32_li( 0x0000001f );
-  const uint32_t f_h_s_pos_offset           = _uint32_li( 0x00000010 );
-  const uint32_t f_h_bias_offset            = _uint32_li( 0x00000070 );
-  const uint32_t f_h_m_pos_offset           = _uint32_li( 0x0000000d );
-  const uint32_t h_nan_min                  = _uint32_li( 0x00007c01 );
-  const uint32_t f_h_e_biased_flag          = _uint32_li( 0x0000008f );
-  const uint32_t f_s                        = _uint32_and( f,               f_s_mask         );
-  const uint32_t f_e                        = _uint32_and( f,               f_e_mask         );
-  const uint16_t h_s                        = _uint32_srl( f_s,             f_h_s_pos_offset );
-  const uint32_t f_m                        = _uint32_and( f,               f_m_mask         );
-  const uint16_t f_e_amount                 = _uint32_srl( f_e,             f_e_pos          );
-  const uint32_t f_e_half_bias              = _uint32_sub( f_e_amount,      f_h_bias_offset  );
-  const uint32_t f_snan                     = _uint32_and( f,               f_snan_mask      );
-  const uint32_t f_m_round_mask             = _uint32_and( f_m,             f_m_round_bit    );
-  const uint32_t f_m_round_offset           = _uint32_sll( f_m_round_mask,  one              );
-  const uint32_t f_m_rounded                = _uint32_add( f_m,             f_m_round_offset );
-  const uint32_t f_m_denorm_sa              = _uint32_sub( one,             f_e_half_bias    );
-  const uint32_t f_m_with_hidden            = _uint32_or(  f_m_rounded,     f_m_hidden_bit   );
-  const uint32_t f_m_denorm                 = _uint32_srl( f_m_with_hidden, f_m_denorm_sa    );
-  const uint32_t h_m_denorm                 = _uint32_srl( f_m_denorm,      f_h_m_pos_offset );
-  const uint32_t f_m_rounded_overflow       = _uint32_and( f_m_rounded,     f_m_hidden_bit   );
-  const uint32_t m_nan                      = _uint32_srl( f_m,             f_h_m_pos_offset );
-  const uint32_t h_em_nan                   = _uint32_or(  h_e_mask,        m_nan            );
-  const uint32_t h_e_norm_overflow_offset   = _uint32_inc( f_e_half_bias );
-  const uint32_t h_e_norm_overflow          = _uint32_sll( h_e_norm_overflow_offset, h_e_pos          );
-  const uint32_t h_e_norm                   = _uint32_sll( f_e_half_bias,            h_e_pos          );
-  const uint32_t h_m_norm                   = _uint32_srl( f_m_rounded,              f_h_m_pos_offset );
-  const uint32_t h_em_norm                  = _uint32_or(  h_e_norm,                 h_m_norm         );
-  const uint32_t is_h_ndenorm_msb           = _uint32_sub( f_h_bias_offset,   f_e_amount    );
-  const uint32_t is_f_e_flagged_msb         = _uint32_sub( f_h_e_biased_flag, f_e_half_bias );
-  const uint32_t is_h_denorm_msb            = _uint32_not( is_h_ndenorm_msb );
-  const uint32_t is_f_m_eqz_msb             = _uint32_dec( f_m   );
-  const uint32_t is_h_nan_eqz_msb           = _uint32_dec( m_nan );
-  const uint32_t is_f_inf_msb               = _uint32_and( is_f_e_flagged_msb, is_f_m_eqz_msb   );
-  const uint32_t is_f_nan_underflow_msb     = _uint32_and( is_f_e_flagged_msb, is_h_nan_eqz_msb );
-  const uint32_t is_e_overflow_msb          = _uint32_sub( h_e_mask_value,     f_e_half_bias    );
-  const uint32_t is_h_inf_msb               = _uint32_or(  is_e_overflow_msb,  is_f_inf_msb     );
-  const uint32_t is_f_nsnan_msb             = _uint32_sub( f_snan,             f_snan_mask      );
-  const uint32_t is_m_norm_overflow_msb     = _uint32_neg( f_m_rounded_overflow );
-  const uint32_t is_f_snan_msb              = _uint32_not( is_f_nsnan_msb );
-  const uint32_t h_em_overflow_result       = _uint32_sels( is_m_norm_overflow_msb, h_e_norm_overflow, h_em_norm                 );
-  const uint32_t h_em_nan_result            = _uint32_sels( is_f_e_flagged_msb,     h_em_nan,          h_em_overflow_result      );
-  const uint32_t h_em_nan_underflow_result  = _uint32_sels( is_f_nan_underflow_msb, h_nan_min,         h_em_nan_result           );
-  const uint32_t h_em_inf_result            = _uint32_sels( is_h_inf_msb,           h_e_mask,          h_em_nan_underflow_result );
-  const uint32_t h_em_denorm_result         = _uint32_sels( is_h_denorm_msb,        h_m_denorm,        h_em_inf_result           );
-  const uint32_t h_em_snan_result           = _uint32_sels( is_f_snan_msb,          h_snan_mask,       h_em_denorm_result        );
-  const uint32_t h_result                   = _uint32_or( h_s, h_em_snan_result );
+  const uint32_t sign       = (f >> 16) & 0x8000u;
+  const int32_t  f_exp      = (int32_t)((f >> 23) & 0xffu);
+  const uint32_t f_mant     = f & 0x007fffffu;
+  const int32_t  h_exp      = (f_exp - 127) + 15;
 
-  return (uint16_t)(h_result);
+  /* Unified branchless normal + subnormal IEEE-754 round-to-nearest-even */
+  const uint32_t is_sub     = (uint32_t)(h_exp <= 0);
+  const uint32_t sig        = 0x00800000u | f_mant;
+  const int32_t  raw_sh     = (int32_t)_sel32(is_sub, (uint32_t)(14 - h_exp), 13u);
+  const uint32_t shift      = _sel32((uint32_t)(raw_sh > 24), 24u, (uint32_t)raw_sh);
+  const uint32_t exp_b      = _sel32(is_sub, 0u, (uint32_t)((h_exp - 1) & 0x7fff) << 10);
+
+  const uint32_t mant       = sig >> shift;
+  const uint32_t rem        = sig & ((1u << shift) - 1u);
+  const uint32_t half_b     = 1u << (shift - 1u);
+  const uint32_t inc        = (uint32_t)((rem > half_b) | ((rem == half_b) & (mant & 1u)));
+
+  const uint32_t is_special = (uint32_t)(f_exp == 0xff);
+  const uint32_t is_nan     = is_special & (uint32_t)(f_mant != 0);
+  const uint32_t is_inf     = (is_special & (uint32_t)(f_mant == 0)) | (uint32_t)(h_exp >= 31);
+  const uint32_t is_zero    = (uint32_t)((f_exp == 0) | (raw_sh > 24));
+
+  uint32_t res = _sel32(is_zero, 0u, exp_b + mant + inc);
+  res = _sel32(is_inf, 0x7c00u, res);
+  res = _sel32(is_nan, 0x7e00u, res);
+  return (uint16_t)(sign | res);
+}
+
+uint16_t
+half_from_double( double d )
+{
+  uint64_t u;
+  memcpy(&u, &d, sizeof(u));
+
+  const uint64_t sign       = (u >> 48) & 0x8000u;
+  const int32_t  d_exp      = (int32_t)((u >> 52) & 0x7ffu);
+  const uint64_t d_mant     = u & 0x000fffffffffffffull;
+  const int32_t  h_exp      = (d_exp - 1023) + 15;
+
+  /* Unified branchless single-step IEEE-754 round-to-nearest-even (no double rounding) */
+  const uint64_t is_sub     = (uint64_t)(h_exp <= 0);
+  const uint64_t sig        = 0x0010000000000000ull | d_mant;
+  const int32_t  raw_sh     = (int32_t)_sel64(is_sub, (uint64_t)(43 - h_exp), 42ull);
+  const uint32_t shift      = (uint32_t)_sel64((uint64_t)(raw_sh > 53), 53ull, (uint64_t)raw_sh);
+  const uint64_t exp_b      = _sel64(is_sub, 0ull, (uint64_t)((h_exp - 1) & 0x7fff) << 10);
+
+  const uint64_t mant       = sig >> shift;
+  const uint64_t rem        = sig & ((1ull << shift) - 1ull);
+  const uint64_t half_b     = 1ull << (shift - 1u);
+  const uint64_t inc        = (uint64_t)((rem > half_b) | ((rem == half_b) & (mant & 1ull)));
+
+  const uint64_t is_special = (uint64_t)(d_exp == 0x7ff);
+  const uint64_t is_nan     = is_special & (uint64_t)(d_mant != 0);
+  const uint64_t is_inf     = (is_special & (uint64_t)(d_mant == 0)) | (uint64_t)(h_exp >= 31);
+  const uint64_t is_zero    = (uint64_t)((d_exp == 0) | (raw_sh > 53));
+
+  uint64_t res = _sel64(is_zero, 0ull, exp_b + mant + inc);
+  res = _sel64(is_inf, 0x7c00u, res);
+  res = _sel64(is_nan, 0x7e00u, res);
+  return (uint16_t)(sign | res);
+}
+
+double
+half_to_double( uint16_t h )
+{
+  const uint64_t sign         = (uint64_t)(h & 0x8000u) << 48;
+  const uint32_t h_exp        = (h >> 10) & 0x1fu;
+  const uint32_t h_mant       = h & 0x03ffu;
+
+  const uint64_t norm_bits    = ((uint64_t)(h_exp + (1023u - 15u)) << 52) | ((uint64_t)h_mant << 42);
+
+  const uint32_t nlz          = _uint32_cntlz(h_mant | 1u);
+  const uint32_t shift        = nlz - 21u; /* in [1, 10] for all h_mant in [0, 1023] */
+  const uint32_t sub_m        = (h_mant << shift) & 0x03ffu;
+  const uint64_t sub_exp      = (uint64_t)(1023 - 14 - (int32_t)shift);
+  const uint64_t sub_bits     = (sub_exp << 52) | ((uint64_t)sub_m << 42);
+
+  const uint64_t is_exp_zero  = (uint64_t)(h_exp == 0);
+  const uint64_t is_exp_max   = (uint64_t)(h_exp == 0x1fu);
+  const uint64_t is_mant_zero = (uint64_t)(h_mant == 0);
+
+  const uint64_t zero_or_sub  = _sel64(is_mant_zero, 0ull, sub_bits);
+  const uint64_t inf_or_nan   = _sel64(is_mant_zero, 0x7ff0000000000000ull,
+                                       0x7ff8000000000000ull | ((uint64_t)h_mant << 42));
+  const uint64_t d_bits       = sign | _sel64(is_exp_max, inf_or_nan,
+                                              _sel64(is_exp_zero, zero_or_sub, norm_bits));
+
+  double d;
+  memcpy(&d, &d_bits, sizeof(d));
+  return d;
 }
 
 uint32_t 

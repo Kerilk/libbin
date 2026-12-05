@@ -276,71 +276,47 @@ do {                                                          \
   MAKE_CALL_DEFINE_EX(MAKE_C_CLASS_NAME(CLASS_NAME, big));    \
 } while (0)
 
-static inline float half_to_float_le(uint16_t val) {
+static inline double half_to_float_le(uint16_t val) {
   val = unpack_half_le(val);
-  union float_u u;
-  u.i = half_to_float(val);
-  return u.f;
+  return half_to_double(val);
 }
 
-static inline float half_to_float_be(uint16_t val) {
+static inline double half_to_float_be(uint16_t val) {
   val = unpack_half_be(val);
-  union float_u u;
-  u.i = half_to_float(val);
-  return u.f;
+  return half_to_double(val);
 }
 
-static inline uint16_t float_to_half_le(float f) {
-  uint16_t res;
-  union float_u u;
-  u.f = f;
-  res = half_from_float(u.i);
-  res = pack_half_le(res);
-  return res;
+static inline uint16_t float_to_half_le(double d) {
+  uint16_t res = half_from_double(d);
+  return pack_half_le(res);
 }
 
-static inline uint16_t float_to_half_be(float f) {
-  uint16_t res;
-  union float_u u;
-  u.f = f;
-  res = half_from_float(u.i);
-  res = pack_half_be(res);
-  return res;
+static inline uint16_t float_to_half_be(double d) {
+  uint16_t res = half_from_double(d);
+  return pack_half_be(res);
 }
 
 
 MAKE_CLASSES(Half, 16, DBL2NUM, NUM2DBL, half_to_float, float_to_half)
 
-static inline float pghalf_to_float_le(uint16_t val) {
+static inline double pghalf_to_float_le(uint16_t val) {
   val = unpack_pghalf_le(val);
-  union float_u u;
-  u.i = pghalf_to_float(val);
-  return u.f;
+  return pghalf_to_double(val);
 }
 
-static inline float pghalf_to_float_be(uint16_t val) {
+static inline double pghalf_to_float_be(uint16_t val) {
   val = unpack_pghalf_be(val);
-  union float_u u;
-  u.i = pghalf_to_float(val);
-  return u.f;
+  return pghalf_to_double(val);
 }
 
-static inline uint16_t float_to_pghalf_le(float f) {
-  uint16_t res;
-  union float_u u;
-  u.f = f;
-  res = pghalf_from_float(u.i);
-  res = pack_pghalf_le(res);
-  return res;
+static inline uint16_t float_to_pghalf_le(double d) {
+  uint16_t res = pghalf_from_double(d);
+  return pack_pghalf_le(res);
 }
 
-static inline uint16_t float_to_pghalf_be(float f) {
-  uint16_t res;
-  union float_u u;
-  u.f = f;
-  res = pghalf_from_float(u.i);
-  res = pack_pghalf_be(res);
-  return res;
+static inline uint16_t float_to_pghalf_be(double d) {
+  uint16_t res = pghalf_from_double(d);
+  return pack_pghalf_be(res);
 }
 
 MAKE_CLASSES(PGHalf, 16, DBL2NUM, NUM2DBL, pghalf_to_float, float_to_pghalf)

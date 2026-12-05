@@ -5,6 +5,8 @@
 
 uint32_t half_to_float( uint16_t h );
 uint16_t half_from_float( uint32_t f );
+double   half_to_double( uint16_t h );
+uint16_t half_from_double( double d );
 uint16_t half_add( uint16_t arg0, uint16_t arg1 );
 uint16_t half_mul( uint16_t arg0, uint16_t arg1 );
 
