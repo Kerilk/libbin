@@ -418,7 +418,7 @@ class LibBinHygieneTest < Minitest::Test
         end
       end
 
-      results = ractors.map(&:take)
+      results = ractors.map { |r| r.respond_to?(:value) ? r.value : r.take }
       results.each_with_index do |(a, b, c, roundtrip_ok, conv_out, arr, tag, eof_info), rid|
         assert_equal(100 + rid, a)
         assert_equal(200 + rid, b)
