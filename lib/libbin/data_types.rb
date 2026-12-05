@@ -42,21 +42,21 @@ module LibBin
     end
 
     # Return the beginning of the shape
-    # @return [Integer]
+    # @return [Integer, nil]
     def first
-      @range.first
+      @range&.first
     end
 
     # Return the end of the shape
-    # @return [Integer]
+    # @return [Integer, nil]
     def last
-      @range.last
+      @range&.last
     end
 
     # Return the size of the shape
     # @return [Integer]
     def size
-      @range.size
+      @range ? @range.size : 0
     end
 
   end

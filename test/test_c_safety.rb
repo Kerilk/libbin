@@ -208,4 +208,33 @@ class LibBinCSafetyTest < Minitest::Test
     assert_equal([2, 3, 99], s.counts)
     assert_equal([10, 20, 30, 40, 50], s.child.vals)
   end
+
+  def test_int8_and_uint8_bounds_checking
+    [-128, 0, 127].each do |v|
+      out = StringIO.new.binmode
+      LibBin::Structure::Int8.dump(v, out)
+      assert_equal(v, LibBin::Structure::Int8.load(StringIO.new(out.string)))
+    end
+
+    [-129, 128, 1000, -1000, 1 << 80].each do |v|
+      assert_raises(RangeError) { LibBin::Structure::Int8.dump(v, StringIO.new.binmode) }
+    end
+
+    [0, 127, 255].each do |v|
+      out = StringIO.new.binmode
+      LibBin::Structure::UInt8.dump(v, out)
+      assert_equal(v, LibBin::Structure::UInt8.load(StringIO.new(out.string)))
+    end
+
+    # Negative values down to INT8_MIN match Ruby NUM2USHORT/NUM2UINT two's-complement convention
+    [-1, -128].each do |v|
+      out = StringIO.new.binmode
+      LibBin::Structure::UInt8.dump(v, out)
+      assert_equal(v & 0xff, LibBin::Structure::UInt8.load(StringIO.new(out.string)))
+    end
+
+    [-129, 256, 1000, -1000, 1 << 80].each do |v|
+      assert_raises(RangeError) { LibBin::Structure::UInt8.dump(v, StringIO.new.binmode) }
+    end
+  end
 end

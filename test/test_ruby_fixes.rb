@@ -145,4 +145,17 @@ class LibBinRubyFixesTest < Minitest::Test
     assert_nil(shape.b)
     refute(shape.respond_to?(:nonexistent))
   end
+
+  def test_structure_size_with_length
+    elem = Class.new(LibBin::Structure) do
+      uint16 :x
+      uint16 :y
+    end
+
+    arr = 3.times.map { |i| e = elem.new; e.x = i; e.y = i + 1; e }
+    assert_equal(4, elem.size(arr[0]))
+    assert_equal(12, elem.size(arr, 0, nil, nil, arr.length))
+    assert_equal(8, elem.size(arr, 16, nil, nil, 2))
+    assert_equal(0, elem.size([], 0, nil, nil, 0))
+  end
 end

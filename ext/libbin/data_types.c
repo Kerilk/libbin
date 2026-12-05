@@ -368,8 +368,26 @@ static inline uint16_t float_to_pghalf_be(double d) {
 
 MAKE_CLASSES(PGHalf, 16, DBL2NUM, NUM2DBL, pghalf_to_float, float_to_pghalf)
 
-MAKE_CLASSES(Int8, 8, INT2FIX, NUM2SHORT, unpack_int8, pack_int8)
-MAKE_CLASSES(UInt8, 8, USHORT2NUM, NUM2USHORT, unpack_uint8, pack_uint8)
+static inline int8_t num2int8(VALUE val) {
+  long v = NUM2LONG(val);
+  if (v < INT8_MIN)
+    rb_raise(rb_eRangeError, "integer %ld too small to convert to `int8_t'", v);
+  if (v > INT8_MAX)
+    rb_raise(rb_eRangeError, "integer %ld too big to convert to `int8_t'", v);
+  return (int8_t)v;
+}
+
+static inline uint8_t num2uint8(VALUE val) {
+  long v = NUM2LONG(val);
+  if (v < INT8_MIN)
+    rb_raise(rb_eRangeError, "integer %ld too small to convert to `uint8_t'", v);
+  if (v > UINT8_MAX)
+    rb_raise(rb_eRangeError, "integer %ld too big to convert to `uint8_t'", v);
+  return (uint8_t)v;
+}
+
+MAKE_CLASSES(Int8, 8, INT2FIX, num2int8, unpack_int8, pack_int8)
+MAKE_CLASSES(UInt8, 8, INT2FIX, num2uint8, unpack_uint8, pack_uint8)
 MAKE_CLASSES(Int16, 16, INT2FIX, NUM2SHORT, unpack_int16, pack_int16)
 MAKE_CLASSES(UInt16, 16, USHORT2NUM, NUM2USHORT, unpack_uint16, pack_uint16)
 MAKE_CLASSES(Int32, 32, INT2NUM, NUM2INT, unpack_int32, pack_int32)
