@@ -99,9 +99,9 @@ module LibBin
     # @param length [Integer] if given, the length of the vector
     def self.size(value, offset = 0, parent = nil, index = nil, length = nil)
       if length
-        shape(value, offset, parent, index, length).size
+        shape(value, offset, parent, index, DataRange, length).size
       else
-        value.__shape(offset, parent, index).size
+        value.__shape(offset, parent, index, DataRange).size
       end
     end
 
