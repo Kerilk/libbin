@@ -74,20 +74,19 @@ static inline VALUE cField_preprocess_expression(VALUE expression) {
     return expression;
 }
 
-static VALUE cField_initialize(int argc, VALUE *argv, VALUE self) {
-  rb_check_arity(argc, 10, 11);
-  VALUE name = argv[0];
-  VALUE type = argv[1];
-  VALUE length = argv[2];
-  VALUE count = argv[3];
-  VALUE offset = argv[4];
-  VALUE sequence = argv[5];
-  VALUE condition = argv[6];
-  VALUE relative_offset = argv[7];
-  VALUE align = argv[8];
-  VALUE expect = argv[9];
-  VALUE null_offset = (argc == 11) ? argv[10] : INT2FIX(0);
-
+static VALUE cField_initialize(
+    VALUE self,
+    VALUE name,
+    VALUE type,
+    VALUE length,
+    VALUE count,
+    VALUE offset,
+    VALUE sequence,
+    VALUE condition,
+    VALUE relative_offset,
+    VALUE align,
+    VALUE expect,
+    VALUE null_offset) {
   struct cField_data *data;
   TypedData_Get_Struct(self, struct cField_data, &cField_type, data);
   if (RTEST(align)) {
@@ -840,12 +839,12 @@ static inline VALUE cStructure_decode_seek_offset_ctx(
   return data->__cur_position;
 }
 
-static VALUE cStructure_decode_seek_offset(int argc, VALUE *argv, VALUE self) {
-  rb_check_arity(argc, 3, 4);
-  VALUE offset = argv[0];
-  VALUE relative_offset = argv[1];
-  VALUE align = argv[2];
-  VALUE null_offset = (argc == 4) ? argv[3] : INT2FIX(0);
+static VALUE cStructure_decode_seek_offset(
+    VALUE self,
+    VALUE offset,
+    VALUE relative_offset,
+    VALUE align,
+    VALUE null_offset) {
   struct cStructure_data *data;
   TypedData_Get_Struct(self, struct cStructure_data, &cStructure_type, data);
   libbin_ctx_sync_from_ruby(data->active_ctx);
@@ -2529,17 +2528,18 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__decode_expect", cStructure_decode_expect, 2);
   /**
-   * @overload __decode_seek_offset(offset, relative_offset, align)
+   * @overload __decode_seek_offset(offset, relative_offset, align, null_offset)
    *   Decode the offset and seek to this position in the active streams.
    *   @param offset [Proc,Integer,nil] the expression to decode
    *   @param relative_offset [Boolean] the offset should be relative to the structure base (+__position+)
    *   @param align [false,Integer] the required alignement of the field
+   *   @param null_offset [nil,false,Integer] sentinel offset value treated as absent
    *   @return [nil,false,Integer] return nil if no offset was specified, an Integer if the active streams
-   *     had to seek, or false if a zero offset was computed.
+   *     had to seek, or false if a null offset was computed.
    *   @note Do not overload, this is not called through the usual ruby dispatch for performance reasons
    *   @example
    *     # Original Ruby implementation
-   *     def __decode_seek_offset(offset, relative_offset, align)
+   *     def __decode_seek_offset(offset, relative_offset, align, null_offset)
    *       cur_pos = nil
    *       if !offset
    *         return nil unless align
@@ -2556,7 +2556,8 @@ static void define_cStructure(void) {
    *         cur_pos += align - pad
    *       else
    *         cur_pos = __decode_expression(offset)
-   *         return false if cur_pos == 0x0
+   *         return false if cur_pos.nil? || cur_pos == false
+   *         return false if null_offset && cur_pos == null_offset
    *         cur_pos += __position if relative_offset
    *         cur_pos +=  align - (cur_pos % align) if align && cur_pos % align > 0
    *       end
@@ -2566,7 +2567,7 @@ static void define_cStructure(void) {
    *       cur_pos
    *     end
    */
-  rb_define_method(cStructure, "__decode_seek_offset", cStructure_decode_seek_offset, -1);
+  rb_define_method(cStructure, "__decode_seek_offset", cStructure_decode_seek_offset, 4);
   /**
    * @overload __decode_condition(condition)
    *   Decode the condition expression
@@ -3109,8 +3110,8 @@ static void define_cField(void) {
   cField = rb_define_class_under(cStructure, "Field", rb_cObject);
   rb_define_alloc_func(cField, cField_alloc);
   /**
-   * @overload initialize(name, type, length, count, offset, sequence, condition, relative_offset, align, expect)
-   *   @param name [Symbol, String] the name of the field.
+   * @overload initialize(name, type, length, count, offset, sequence, condition, relative_offset, align, expect, null_offset)
+   *   @param name [Symbol, String, nil] the name of the field (or +nil+ for anonymous padding directives).
    *   @param type [Class, String, Proc] the type of the field, as a Class, or
    *     as a String or Proc that will be evaluated in the context of the
    *     {Structure} instance.
@@ -3142,9 +3143,10 @@ static void define_cField(void) {
    *     object will be tested for equality, and an exception will be raised if
    *     objects were not equal. Proc is evaluated in the context of the {Structure}
    *     instance and #__value will be set. Each repetition is validated.
+   *   @param null_offset [nil, false, Integer] offset sentinel treated as absent.
    *   @return [Field] new Field
    */
-  rb_define_method(cField, "initialize", cField_initialize, -1);
+  rb_define_method(cField, "initialize", cField_initialize, 11);
   DEFINE_FIELD_STATE_GETTER(name);
   DEFINE_FIELD_STATE_GETTER(type);
   DEFINE_FIELD_STATE_GETTER(length);

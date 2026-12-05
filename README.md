@@ -241,3 +241,165 @@ File.open(File.join("test", "binary", "motion_be.bin"), "rb") do |f|
   # are mainly written using LibBin
 end
 ```
+
+## DSL & Reverse-Engineering Features
+
+### Unions (`union` and `LibBin::Union`)
+
+Use `union` for overlaid fields sharing the same bytes (replacing manual `pack`/`unpack` getters and setters):
+
+```ruby
+# Anonymous inline union — member accessors (offset, value) live directly on Record:
+class Record < LibBin::Structure
+  int16 :bone_index
+  int8  :animation_track
+  int8  :format
+  int16 :num_keys
+  union align: 4 do
+    uint32 :offset
+    float  :value
+  end
+end
+
+rec = Record.new
+rec.value = 1.0
+rec.offset        # => 0x3f800000
+Record.new.__size # => 12
+
+# Or define a named/standalone union when you want an explicit field or reusable type:
+class Variant < LibBin::Union
+  uint32 :as_int
+  float  :as_float
+  uint8  :as_bytes, length: 4
+end
+
+class Entry < LibBin::Structure
+  union :payload do
+    uint32 :raw
+    float  :scalar
+  end
+  field :extra, Variant
+end
+```
+
+### Tagged Dispatch (`choice`)
+
+Use `choice` to select a field's type from a tag field, expression, or `Proc`:
+
+```ruby
+class SubBlock < LibBin::Structure
+  uint32 :id
+  uint32 :value
+end
+
+class Chunk < LibBin::Structure
+  uint8 :kind
+  choice :body, :kind, {
+    0    => nil,        # absent (also skips offset seek if offset: is given)
+    1    => :uint16,    # built-in type shorthand symbol
+    2..3 => SubBlock,   # Range / === matcher
+  }, default: :float, align: true
+end
+```
+
+Supported type shorthands in `choice` and `Structure.resolve_type`: `:int8`, `:uint8`, `:int16`/`_le`/`_be`, `:uint16`/`_le`/`_be`, `:int32`/`_le`/`_be`, `:uint32`/`_le`/`_be`, `:int64`/`_le`/`_be`, `:uint64`/`_le`/`_be`, `:float`/`_le`/`_be`, `:double`/`_le`/`_be`, `:half`/`_le`/`_be`, `:pghalf`/`_le`/`_be`, `:string`, `:zstring`, `:utf16`, `:utf16_le`, `:utf16_be`.
+
+### Layout Directives (`skip`, `align_to` / `pad_to`, `stride`)
+
+Declare padding or fixed record sizes without throwaway fields:
+
+```ruby
+class PaddedEntry < LibBin::Structure
+  uint8  :tag
+  skip   3, fill: 0xff  # skip 3 bytes on load (0xff-filled on dump, preserved on convert)
+  uint16 :code
+  pad_to 8              # align current offset up to an 8-byte boundary (alias for align_to)
+  uint32 :value
+  stride 16             # enforce fixed 16-byte record size (trailing bytes skipped/zero-padded)
+end
+```
+
+### Configurable Null-Offset Sentinel (`null_offset:`)
+
+By default `offset:` treats `0` as an absent/null pointer. Override it with `null_offset:` when `0` is a valid offset or when a format uses another sentinel such as `-1` or `0xffffffff`:
+
+```ruby
+class Table < LibBin::Structure
+  uint32 :first_entry_offset
+  int32  :optional_offset
+  uint32 :first_entry, offset: 'first_entry_offset', null_offset: nil        # offset 0 is valid
+  uint32 :optional,    offset: 'optional_offset',    null_offset: -1         # -1 means absent
+end
+```
+
+### Bitfield Upgrades (`bit_order: :msb`, per-field `signed:`, `:bool`)
+
+Bitfields support MSB-first console/PowerPC packing, per-field signedness, and 1-bit booleans (with `?` predicate helpers):
+
+```ruby
+class PackedVertexFlags < LibBin::Structure
+  # DEC3N-style 10/10/10 signed normal with 2-bit flag MSB-first
+  bitfield :normal_bits, {
+    pad: 2,
+    z:   { bits: 10, signed: true },
+    y:   { bits: 10, signed: true },
+    x:   { bits: 10, signed: true }
+  }, size: 32, bit_order: :msb
+
+  # Per-field booleans and mixed signed/unsigned bit slices
+  bitfield :flags, {
+    visible: :bool,
+    lod:     3,
+    bias:    { bits: 4, signed: true },
+    locked:  { type: :bool }
+  }, size: 16
+end
+# pkt.flags.visible? => true/false
+```
+
+### Strings (`zstring`, `trim: true`, `utf16` / `utf16_le` / `utf16_be`)
+
+```ruby
+class AssetHeader < LibBin::Structure
+  zstring  :name, 16               # fixed 16-byte buffer, trimmed at first NUL (shorthand for trim: true)
+  zstring  :comment                # variable-length NUL-terminated string (strips trailing NUL)
+  utf16_le :title, 12              # fixed 12 code units (24 bytes), NUL-trimmed UTF-16LE <-> UTF-8
+  utf16_be :subtitle               # NUL-terminated UTF-16BE <-> UTF-8
+end
+```
+
+### Buffers & Non-Seekable Streams
+
+`Structure.{load,dump,convert}` directly fast-path `String`, `StringIO`, and `IO::Buffer`, and track byte offsets across sequential non-seekable streams (`IO.pipe`, `Zlib::GzipReader`/`GzipWriter`, or minimal `read`/`write` objects) — including `align:`, `align_to`, `skip`, and `stride`:
+
+```ruby
+# Load directly from an ASCII-8BIT String or IO::Buffer, or dump into a String:
+obj = AssetHeader.load(bytes, false)
+out = "".b
+AssetHeader.dump(obj, out, false)
+
+# Stream sequentially through Zlib::GzipReader / IO.pipe:
+Zlib::GzipReader.open("packet.bin.gz") { |gz| PaddedEntry.load(gz, false) }
+```
+
+### Reverse-Engineering Layout Inspection (`DataShape`)
+
+Inspect field spans, unmapped byte gaps, and overlapping fields directly from `__shape`:
+
+```ruby
+shape = obj.__shape
+shape.leaves(include_padding: true)  # flat list of DataShape::Span(path, range, padding)
+shape.gaps(total_size: 32)           # uncovered byte Ranges (respecting stride/padding)
+shape.overlaps                       # DataShape::Overlap ranges for colliding fields
+
+puts shape.to_table(max_depth: 2, collapse_arrays: true)
+# Start   End     Size  Field    Notes
+# ------  ------  ----  -------  -----
+# 0x0000  0x0000     1  tag
+# 0x0001  0x0003     3  __pad_1  <PAD>
+# 0x0004  0x0005     2  code
+# 0x0006  0x0007     2  __pad_3  <PAD>
+# 0x0008  0x000b     4  value
+# 0x000c  0x000f     4  <GAP>
+# Total: 16 bytes | Gaps: 1 (4 bytes) | Overlaps: 0
+```
