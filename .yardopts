@@ -1,0 +1,8 @@
+--readme README.md
+--markup markdown
+--output-dir doc
+lib/**/*.rb
+ext/libbin/*.c
+-
+CHANGELOG.md
+LICENSE

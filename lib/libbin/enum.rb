@@ -34,8 +34,18 @@ module LibBin
         # Set the enum map.
         # @param m [Hash{Symbol=>Integer}] enum values
         def map=(m)
-          @map_to = m.invert
-          @map_from = @map = m
+          map_from = m.dup.freeze
+          map_to = m.invert.freeze
+          if defined?(Ractor)
+            if map_from.all? { |k, v| Ractor.shareable?(k) && Ractor.shareable?(v) }
+              Ractor.make_shareable(map_from)
+            end
+            if map_to.all? { |k, v| Ractor.shareable?(k) && Ractor.shareable?(v) }
+              Ractor.make_shareable(map_to)
+            end
+          end
+          @map_to = map_to
+          @map_from = @map = map_from
         end
         alias set_map map=
 

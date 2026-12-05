@@ -1,5 +1,6 @@
 require "libbin_c"
 
+require_relative 'libbin/version'
 require_relative 'libbin/data_types'
 
 # Container module, handles the global state default endianness and error output.
@@ -90,6 +91,16 @@ module LibBin
       super(message)
     end
   end
+
+  # @!parse
+  #   # Raised when reading or skipping past the end of an input stream or buffer.
+  #   class EOFError < Error; end
+  #
+  #   # Raised when an +expect:+ assertion fails during load, dump, or convert.
+  #   class ValidationError < Error; end
+  #
+  #   # Raised when an alignment constraint is invalid (e.g. non-power-of-two).
+  #   class AlignmentError < Error; end
 
   class Structure
 

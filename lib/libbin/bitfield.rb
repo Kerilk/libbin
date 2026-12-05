@@ -59,9 +59,13 @@ module LibBin
             bits, field_signed, is_bool = parse_bit_spec(k, spec)
             raise ArgumentError, "bit count must be a non-negative Integer: #{bits.inspect}" unless bits.is_a?(Integer) && bits >= 0
             used += bits if bits > 0
-            parsed[k] = [bits, k.to_sym, :"#{k}=", field_signed, is_bool]
+            parsed[k] = [bits, k.to_sym, :"#{k}=", field_signed, is_bool].freeze
           end
           validate_msb_width!(used) if defined?(@bit_order) && @bit_order == :msb
+          parsed.freeze
+          if defined?(Ractor) && parsed.all? { |k, v| Ractor.shareable?(k) && Ractor.shareable?(v) }
+            Ractor.make_shareable(parsed)
+          end
           @map = parsed
           parsed.each do |k, (_, _, _, _, is_bool)|
             attr_accessor k
