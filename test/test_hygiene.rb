@@ -62,7 +62,14 @@ class LibBinHygieneTest < Minitest::Test
     end
 
     if GC.respond_to?(:verify_compaction_references)
-      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      params = GC.method(:verify_compaction_references).parameters.map(&:last)
+      if params.include?(:expand_heap)
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      elsif params.include?(:double_heap)
+        GC.verify_compaction_references(double_heap: true, toward: :empty)
+      else
+        GC.verify_compaction_references(toward: :empty)
+      end
     elsif GC.respond_to?(:compact)
       GC.compact
     end
@@ -316,7 +323,11 @@ class LibBinHygieneTest < Minitest::Test
 
     res1 = f1.resume
     res2 = f2.resume
-    assert_equal([true, log_a, [true, log_a]], res1)
+    if Fiber.respond_to?(:[])
+      assert_equal([true, log_a, [true, log_a]], res1)
+    else
+      assert_equal([true, log_a, [orig_big, orig_out]], res1)
+    end
     assert_equal([false, log_b], res2)
 
     assert_equal(orig_big, LibBin.big)
