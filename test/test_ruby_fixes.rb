@@ -155,4 +155,25 @@ class LibBinRubyFixesTest < Minitest::Test
     assert_equal(8, elem.size(arr, 16, nil, nil, 2))
     assert_equal(0, elem.size([], 0, nil, nil, 0))
   end
+
+  def test_bitfield_custom_accessor_fallback
+    klass = Class.new(LibBin::Structure::Bitfield) do
+      set_type_size 16, false
+      set_map({ a: 8, b: 8 })
+      remove_method :a=, :b
+      define_method(:a=) do |v|
+        @a = v * 2
+      end
+      define_method(:b) do
+        @b + 1
+      end
+    end
+
+    bf = klass.load([0x0503].pack("v"), false)
+    assert_equal(6, bf.a)
+    assert_equal(6, bf.b)
+    out = "".b
+    klass.dump(bf, out, false)
+    assert_equal([0x0606].pack("v"), out)
+  end
 end

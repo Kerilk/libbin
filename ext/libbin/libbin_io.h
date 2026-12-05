@@ -323,26 +323,55 @@ static inline void libbin_str_ensure_space(VALUE str, size_t pos, size_t cnt) {
   }
 }
 
-static inline void libbin_io_write_bytes(libbin_io_t *bio, const void *src, size_t cnt) {
+static inline void libbin_io_reserve_output(libbin_io_t *bio, size_t cnt) {
   if (cnt == 0)
     return;
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     VALUE str = bio->buf_str;
+    long cur_len = RSTRING_LEN(str);
+    size_t need = (size_t)bio->pos + cnt;
+#ifdef HAVE_RB_STR_CAPACITY
+    if (need > rb_str_capacity(str)) {
+      rb_str_modify_expand(str, (long)(need - (size_t)cur_len));
+      rb_str_set_len(str, cur_len);
+    }
+#else
+    if (need > (size_t)cur_len) {
+      rb_str_modify_expand(str, (long)(need - (size_t)cur_len));
+      rb_str_set_len(str, cur_len);
+    }
+#endif
+  }
+}
+
+static inline char *libbin_io_write_reserve_direct(libbin_io_t *bio, size_t cnt) {
+  if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
+    VALUE str = bio->buf_str;
     libbin_str_ensure_space(str, (size_t)bio->pos, cnt);
-    memcpy(RSTRING_PTR(str) + bio->pos, src, cnt);
+    char *dst = RSTRING_PTR(str) + bio->pos;
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
-    return;
+    return dst;
   }
 #ifdef LIBBIN_HAVE_IO_BUFFER
   if (bio->kind == LIBBIN_IO_BUFFER) {
     size_t end_pos = 0;
     char *dst = libbin_io_buffer_prepare_write(bio->io, bio->pos, cnt, &end_pos);
-    memcpy(dst, src, cnt);
     bio->pos = (ptrdiff_t)end_pos;
-    return;
+    return dst;
   }
 #endif
+  return NULL;
+}
+
+static inline void libbin_io_write_bytes(libbin_io_t *bio, const void *src, size_t cnt) {
+  if (cnt == 0)
+    return;
+  char *dst = libbin_io_write_reserve_direct(bio, cnt);
+  if (dst) {
+    memcpy(dst, src, cnt);
+    return;
+  }
   VALUE str = rb_str_new((const char *)src, (long)cnt);
   rb_funcall(bio->io, id_write, 1, str);
   if (bio->non_seekable)
@@ -363,23 +392,11 @@ static inline void libbin_io_write_ruby_str(libbin_io_t *bio, VALUE str) {
 static inline void libbin_io_write_fill(libbin_io_t *bio, uint8_t fill_byte, size_t cnt) {
   if (cnt == 0)
     return;
-  if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
-    VALUE str = bio->buf_str;
-    libbin_str_ensure_space(str, (size_t)bio->pos, cnt);
-    memset(RSTRING_PTR(str) + bio->pos, fill_byte, cnt);
-    bio->pos += (ptrdiff_t)cnt;
-    bio->dirty = 1;
-    return;
-  }
-#ifdef LIBBIN_HAVE_IO_BUFFER
-  if (bio->kind == LIBBIN_IO_BUFFER) {
-    size_t end_pos = 0;
-    char *dst = libbin_io_buffer_prepare_write(bio->io, bio->pos, cnt, &end_pos);
+  char *dst = libbin_io_write_reserve_direct(bio, cnt);
+  if (dst) {
     memset(dst, fill_byte, cnt);
-    bio->pos = (ptrdiff_t)end_pos;
     return;
   }
-#endif
   size_t remaining = cnt;
   size_t buf_sz = remaining > 8192 ? 8192 : remaining;
   VALUE str = rb_str_buf_new((long)buf_sz);

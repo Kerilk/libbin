@@ -39,6 +39,7 @@ extern int libbin_scalar_overridden;
 void define_cScalar(void);
 void libbin_copy_bytes(libbin_io_t *in_io, libbin_io_t *out_io, size_t cnt);
 libbin_scalar_kind_t libbin_lookup_scalar_kind(VALUE klass);
+size_t libbin_scalar_elem_size(libbin_scalar_kind_t kind);
 VALUE libbin_scalar_load_fast(libbin_scalar_kind_t kind, libbin_io_t *io, int input_big, VALUE length);
 void libbin_scalar_dump_fast(libbin_scalar_kind_t kind, VALUE value, libbin_io_t *io, int output_big, VALUE length);
 VALUE libbin_scalar_convert_fast(libbin_scalar_kind_t kind, libbin_io_t *in_io, libbin_io_t *out_io, int input_big, int output_big, VALUE length);

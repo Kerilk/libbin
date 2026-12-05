@@ -24,6 +24,8 @@ module LibBin
             validate_msb_width!(@map.values.collect(&:first).select { |bits| bits > 0 }.sum)
           end
           @bit_order = order
+          compile_fast_accessors! if defined?(@map) && @map
+          order
         end
         alias set_bit_order bit_order=
 
@@ -38,6 +40,7 @@ module LibBin
           end
           @type = t
           @signed = signed
+          compile_fast_accessors! if defined?(@map) && @map
           sz
         end
 
@@ -45,6 +48,7 @@ module LibBin
         def type=(type)
           @type = type
           @signed = type.name.split('::').last[0] != "U"
+          compile_fast_accessors! if defined?(@map) && @map
           type
         end
         alias set_type type=
@@ -67,10 +71,16 @@ module LibBin
             Ractor.make_shareable(parsed)
           end
           @map = parsed
-          parsed.each do |k, (_, _, _, _, is_bool)|
-            attr_accessor k
-            alias_method :"#{k}?", k if is_bool
+          @compiling_accessors = true
+          begin
+            parsed.each do |k, (_, _, _, _, is_bool)|
+              attr_accessor k
+              alias_method :"#{k}?", k if is_bool
+            end
+          ensure
+            @compiling_accessors = false
           end
+          compile_fast_accessors!
           m
         end
         alias set_map map=
@@ -82,7 +92,123 @@ module LibBin
           subclass.instance_variable_set(:@bit_order, (defined?(@bit_order) && @bit_order) ? @bit_order : :lsb)
         end
 
+        # @!visibility private
+        def method_added(mid)
+          super
+          return if defined?(@compiling_accessors) && @compiling_accessors
+
+          if mid == :initialize
+            @custom_initialize = true
+            return
+          end
+          return unless defined?(@map) && @map
+          return unless @map.any? { |_, (_, g, s, _, _)| g == mid || s == mid }
+
+          @custom_accessors = true
+          return unless defined?(@compiled_fast) && @compiled_fast
+
+          @compiling_accessors = true
+          begin
+            %i[__set_value __get_value __remainder=].each { |m| remove_method(m) if method_defined?(m, false) }
+            alias_method :__set_value, :__set_value_generic
+            alias_method :__get_value, :__get_value_generic
+            alias_method :__remainder=, :__remainder_generic=
+            @compiled_fast = false
+          ensure
+            @compiling_accessors = false
+          end
+        end
+
         private
+
+        def compile_fast_accessors!
+          return unless defined?(@map) && @map
+          return if defined?(@custom_accessors) && @custom_accessors
+          return unless @map.keys.all? { |k| k.to_s.match?(/\A[a-zA-Z_][a-zA-Z0-9_]*\z/) }
+
+          num_bits = @type.size * 8
+          full_mask = (1 << num_bits) - 1
+          default_signed = !!@signed
+          msb = (defined?(@bit_order) && @bit_order == :msb)
+          cursor = msb ? num_bits : 0
+
+          used = 0
+          set_lines = ["uval = val & #{full_mask}"]
+          get_lines = ["val = 0"]
+          init_lines = ["@__remainder = 0"]
+
+          @map.each do |k, (bits, _, _, field_signed, is_bool)|
+            init_lines << "@#{k} = nil"
+            next if bits <= 0
+
+            used += bits
+            if msb
+              cursor -= bits
+              shift = cursor
+            else
+              shift = cursor
+              cursor += bits
+            end
+            mask = (1 << bits) - 1
+            shifted_expr = shift == 0 ? "uval" : "(uval >> #{shift})"
+
+            if is_bool
+              set_lines << "@#{k} = (#{shifted_expr} & #{mask}) != 0"
+              get_lines << "val |= (1 << #{shift}) if @#{k} && @#{k} != 0"
+            else
+              use_signed = field_signed.nil? ? default_signed : field_signed
+              if use_signed
+                f_sign = 1 << (bits - 1)
+                f_wrap = 1 << bits
+                set_lines << "tmp = #{shifted_expr} & #{mask}; @#{k} = tmp >= #{f_sign} ? tmp - #{f_wrap} : tmp"
+              else
+                set_lines << "@#{k} = #{shifted_expr} & #{mask}"
+              end
+              masked_raw = "(@#{k} & #{mask})"
+              get_lines << (shift == 0 ? "val |= #{masked_raw}" : "val |= (#{masked_raw} << #{shift})")
+            end
+          end
+
+          rem_bits = num_bits - used
+          if rem_bits > 0
+            raw_rem_mask = (1 << rem_bits) - 1
+            rem_mask = msb ? raw_rem_mask : (raw_rem_mask << used)
+            set_lines << "@__remainder = uval & #{rem_mask}"
+            rem_body = "v &= #{rem_mask} if v != 0; @__remainder = v"
+          else
+            set_lines << "@__remainder = 0"
+            rem_body = "@__remainder = 0"
+          end
+
+          get_lines << "val |= @__remainder"
+          if default_signed
+            t_sign = 1 << (num_bits - 1)
+            t_wrap = 1 << num_bits
+            get_lines << "val -= #{t_wrap} if val >= #{t_sign}"
+          end
+          get_lines << "val"
+
+          custom_init = (defined?(@custom_initialize) && @custom_initialize) ||
+                        instance_method(:initialize).owner != Bitfield
+
+          @compiling_accessors = true
+          begin
+            methods_to_define = %i[__set_value __get_value __remainder=]
+            methods_to_define << :initialize unless custom_init
+            methods_to_define.each { |m| remove_method(m) if method_defined?(m, false) }
+            code = +""
+            unless custom_init
+              code << "def initialize\n  #{init_lines.join("\n  ")}\nend\n"
+            end
+            code << "def __set_value(val)\n  #{set_lines.join("\n  ")}\nend\n"
+            code << "def __get_value\n  #{get_lines.join("\n  ")}\nend\n"
+            code << "def __remainder=(v)\n  #{rem_body}\nend\n"
+            class_eval(code, __FILE__, __LINE__ + 1)
+            @compiled_fast = true
+          ensure
+            @compiling_accessors = false
+          end
+        end
 
         def validate_msb_width!(used)
           num_bits = @type.size * 8
@@ -115,10 +241,17 @@ module LibBin
         end
 
         def wrap_value(val, length)
+          init_owner = instance_method(:initialize).owner
+          use_alloc = (init_owner == Bitfield) ||
+                      (defined?(@compiled_fast) && @compiled_fast && !(defined?(@custom_initialize) && @custom_initialize) && init_owner == self)
           if length
-            val.collect { |elem| bf = self.new; bf.__set_value(elem); bf }
+            val.collect do |elem|
+              bf = use_alloc ? allocate : self.new
+              bf.__set_value(elem)
+              bf
+            end
           else
-            bf = self.new
+            bf = use_alloc ? allocate : self.new
             bf.__set_value(val)
             bf
           end
@@ -129,7 +262,7 @@ module LibBin
       attr_reader :__remainder
 
       # Set only the unused bits of the underlying value
-      def __remainder=(v) # only keep relevant bits of the remainder
+      def __remainder_generic=(v) # only keep relevant bits of the remainder
         if v != 0
           num_bits = self.class.type.size * 8
           num_used_bits = self.class.map.values.collect(&:first).select { |bits| bits > 0 }.sum
@@ -142,6 +275,7 @@ module LibBin
         end
         @__remainder = v
       end
+      alias __remainder= __remainder_generic=
 
       # @!visibility private
       def initialize
@@ -149,7 +283,7 @@ module LibBin
       end
 
       # @!visibility private
-      def __set_value(val)
+      def __set_value_generic(val)
         num_bits = self.class.type.size * 8
         uval = val & ((1 << num_bits) - 1)
         default_signed = self.class.signed
@@ -176,9 +310,10 @@ module LibBin
         end
         @__remainder = uval
       end
+      alias __set_value __set_value_generic
 
       # @!visibility private
-      def __get_value
+      def __get_value_generic
         num_bits = self.class.type.size * 8
         val = 0
         msb = self.class.bit_order == :msb
@@ -202,6 +337,7 @@ module LibBin
         end
         val
       end
+      alias __get_value __get_value_generic
 
       # Returns the underlying type +always_align+ property
       def self.always_align
@@ -264,7 +400,7 @@ module LibBin
       #   the length is considered to be 1.
       # @return [nil]
       def self.dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
-        v = length ? length.times.collect { |i| value[i].__get_value } : value.__get_value
+        v = length ? Array.new(length) { |i| value[i].__get_value } : value.__get_value
         @type.dump(v, output, output_big, parent, index, length)
       end
     end
