@@ -28,6 +28,8 @@ typedef struct {
   libbin_io_kind_t kind;
   uint8_t writable;       /* 0 = read, 1 = write */
   uint8_t dirty;          /* 1 = StringIO#pos needs syncing back to Ruby */
+  uint8_t non_seekable;   /* 1 = pipe / gzip / custom stream without working tell/seek */
+  uint8_t has_tell;       /* 1 = io.tell succeeded during probe */
 } libbin_io_t;
 
 extern ID id_read;
@@ -44,11 +46,60 @@ extern ID id_StringIO;
 extern VALUE rb_str_nul;
 extern VALUE cStringIO_cached;
 
+static VALUE libbin_protect_tell_call(VALUE io) {
+  return rb_funcall(io, id_tell, 0);
+}
+
+static inline int libbin_try_tell_io(VALUE io, ptrdiff_t *out_pos) {
+  if (NIL_P(io) || !rb_respond_to(io, id_tell))
+    return 0;
+  int state = 0;
+  VALUE res = rb_protect(libbin_protect_tell_call, io, &state);
+  if (state) {
+    VALUE err = rb_errinfo();
+    if (rb_obj_is_kind_of(err, rb_eSystemCallError) ||
+        rb_obj_is_kind_of(err, rb_eNotImpError) ||
+        rb_obj_is_kind_of(err, rb_eNoMethodError)) {
+      rb_set_errinfo(Qnil);
+      return 0;
+    }
+    rb_jump_tag(state);
+  }
+  *out_pos = NUM2LL(res);
+  return 1;
+}
+
 static inline VALUE libbin_get_stringio_class(void) {
   if (NIL_P(cStringIO_cached) && rb_const_defined(rb_cObject, id_StringIO)) {
     cStringIO_cached = rb_const_get(rb_cObject, id_StringIO);
   }
   return cStringIO_cached;
+}
+
+static inline void libbin_io_init_generic_raw(libbin_io_t *bio, VALUE io, int writable) {
+  bio->io = io;
+  bio->buf_str = Qnil;
+  bio->pos = 0;
+  bio->kind = LIBBIN_IO_GENERIC;
+  bio->writable = (uint8_t)writable;
+  bio->dirty = 0;
+  bio->non_seekable = 0;
+  bio->has_tell = 0;
+}
+
+static inline void libbin_io_init_generic(libbin_io_t *bio, VALUE io, int writable) {
+  libbin_io_init_generic_raw(bio, io, writable);
+  if (!NIL_P(io)) {
+    ptrdiff_t pos = 0;
+    if (libbin_try_tell_io(io, &pos)) {
+      bio->pos = pos;
+      bio->has_tell = 1;
+      if (!rb_respond_to(io, id_seek))
+        bio->non_seekable = 1;
+    } else {
+      bio->non_seekable = 1;
+    }
+  }
 }
 
 static inline void libbin_io_init(libbin_io_t *bio, VALUE io, int writable) {
@@ -58,6 +109,8 @@ static inline void libbin_io_init(libbin_io_t *bio, VALUE io, int writable) {
   bio->kind = LIBBIN_IO_GENERIC;
   bio->writable = (uint8_t)writable;
   bio->dirty = 0;
+  bio->non_seekable = 0;
+  bio->has_tell = 0;
 
   if (NIL_P(io))
     return;
@@ -97,15 +150,8 @@ static inline void libbin_io_init(libbin_io_t *bio, VALUE io, int writable) {
     return;
   }
 #endif
-}
 
-static inline void libbin_io_init_generic(libbin_io_t *bio, VALUE io, int writable) {
-  bio->io = io;
-  bio->buf_str = Qnil;
-  bio->pos = 0;
-  bio->kind = LIBBIN_IO_GENERIC;
-  bio->writable = (uint8_t)writable;
-  bio->dirty = 0;
+  libbin_io_init_generic(bio, io, writable);
 }
 
 static inline void libbin_io_sync_to_ruby(libbin_io_t *bio) {
@@ -134,24 +180,17 @@ static inline void libbin_io_sync_from_ruby(libbin_io_t *bio) {
     bio->buf_str = str;
     bio->pos = pos;
     bio->dirty = 0;
+  } else if (bio->kind == LIBBIN_IO_GENERIC && bio->non_seekable && bio->has_tell) {
+    ptrdiff_t pos = 0;
+    if (libbin_try_tell_io(bio->io, &pos))
+      bio->pos = pos;
   }
 }
 
 static inline ptrdiff_t libbin_io_tell(libbin_io_t *bio) {
-  if (bio->kind != LIBBIN_IO_GENERIC)
+  if (bio->kind != LIBBIN_IO_GENERIC || bio->non_seekable)
     return bio->pos;
   return NUM2LL(rb_funcall(bio->io, id_tell, 0));
-}
-
-static inline void libbin_io_seek(libbin_io_t *bio, ptrdiff_t pos) {
-  if (bio->kind != LIBBIN_IO_GENERIC && pos >= 0) {
-    bio->pos = pos;
-    bio->dirty = 1;
-    return;
-  }
-  libbin_io_sync_to_ruby(bio);
-  rb_funcall(bio->io, id_seek, 1, LL2NUM(pos));
-  libbin_io_sync_from_ruby(bio);
 }
 
 static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VALUE *guard) {
@@ -198,8 +237,54 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     rb_raise(rb_eRuntimeError,
         "could not read enough data: got %ld needed %zu",
         NIL_P(str) ? 0L : RSTRING_LEN(str), cnt);
+  if (bio->non_seekable)
+    bio->pos += (ptrdiff_t)cnt;
   *guard = str;
   return RSTRING_PTR(str);
+}
+
+static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
+  if (cnt == 0)
+    return;
+  if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
+    VALUE str = bio->buf_str;
+    long len = RSTRING_LEN(str);
+    if (bio->pos < 0 || (size_t)bio->pos > (size_t)len || cnt > (size_t)len - (size_t)bio->pos) {
+      long got = (bio->pos >= 0 && bio->pos < len) ? (len - (long)bio->pos) : 0L;
+      rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu", got, cnt);
+    }
+    bio->pos += (ptrdiff_t)cnt;
+    bio->dirty = 1;
+    return;
+  }
+#ifdef LIBBIN_HAVE_IO_BUFFER
+  if (bio->kind == LIBBIN_IO_BUFFER) {
+    void *raw_base = NULL;
+    size_t size = 0;
+    rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
+    if (!raw_base || bio->pos < 0 || (size_t)bio->pos > size || cnt > size - (size_t)bio->pos) {
+      long got = (raw_base && bio->pos >= 0 && (size_t)bio->pos < size) ? (long)(size - (size_t)bio->pos) : 0L;
+      rb_raise(rb_eRuntimeError, "could not read enough data: got %ld needed %zu", got, cnt);
+    }
+    bio->pos += (ptrdiff_t)cnt;
+    return;
+  }
+#endif
+  size_t remaining = cnt;
+  while (remaining > 0) {
+    size_t chunk = remaining > 8192 ? 8192 : remaining;
+    VALUE str = rb_funcall(bio->io, id_read, 1, ULL2NUM(chunk));
+    long got = NIL_P(str) ? 0L : RSTRING_LEN(str);
+    if ((size_t)got < chunk) {
+      size_t total_got = (cnt - remaining) + (size_t)got;
+      rb_raise(rb_eRuntimeError,
+          "could not read enough data: got %zu needed %zu",
+          total_got, cnt);
+    }
+    if (bio->non_seekable)
+      bio->pos += (ptrdiff_t)chunk;
+    remaining -= chunk;
+  }
 }
 
 static inline void libbin_str_ensure_space(VALUE str, size_t pos, size_t cnt) {
@@ -254,15 +339,28 @@ static inline void libbin_io_write_bytes(libbin_io_t *bio, const void *src, size
 #endif
   VALUE str = rb_str_new((const char *)src, (long)cnt);
   rb_funcall(bio->io, id_write, 1, str);
+  if (bio->non_seekable)
+    bio->pos += (ptrdiff_t)cnt;
 }
 
-static inline void libbin_io_write_zeros(libbin_io_t *bio, size_t cnt) {
+static inline void libbin_io_write_ruby_str(libbin_io_t *bio, VALUE str) {
+  if (bio->kind == LIBBIN_IO_GENERIC) {
+    long len = RSTRING_LEN(str);
+    rb_funcall(bio->io, id_write, 1, str);
+    if (bio->non_seekable)
+      bio->pos += (ptrdiff_t)len;
+  } else {
+    libbin_io_write_bytes(bio, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
+  }
+}
+
+static inline void libbin_io_write_fill(libbin_io_t *bio, uint8_t fill_byte, size_t cnt) {
   if (cnt == 0)
     return;
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     VALUE str = bio->buf_str;
     libbin_str_ensure_space(str, (size_t)bio->pos, cnt);
-    memset(RSTRING_PTR(str) + bio->pos, 0, cnt);
+    memset(RSTRING_PTR(str) + bio->pos, fill_byte, cnt);
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
     return;
@@ -276,15 +374,53 @@ static inline void libbin_io_write_zeros(libbin_io_t *bio, size_t cnt) {
     if (!base || end_pos > size)
       rb_io_buffer_resize(bio->io, end_pos);
     rb_io_buffer_get_bytes_for_writing(bio->io, &base, &size);
-    memset((char *)base + bio->pos, 0, cnt);
+    memset((char *)base + bio->pos, fill_byte, cnt);
     bio->pos = (ptrdiff_t)end_pos;
     return;
   }
 #endif
-  VALUE str = rb_str_buf_new((long)cnt);
-  rb_str_set_len(str, (long)cnt);
-  memset(RSTRING_PTR(str), 0, cnt);
-  rb_funcall(bio->io, id_write, 1, str);
+  size_t remaining = cnt;
+  size_t buf_sz = remaining > 8192 ? 8192 : remaining;
+  VALUE str = rb_str_buf_new((long)buf_sz);
+  rb_str_set_len(str, (long)buf_sz);
+  memset(RSTRING_PTR(str), fill_byte, buf_sz);
+  while (remaining > 0) {
+    size_t chunk = remaining > buf_sz ? buf_sz : remaining;
+    if (chunk < buf_sz)
+      rb_str_set_len(str, (long)chunk);
+    rb_funcall(bio->io, id_write, 1, str);
+    if (bio->non_seekable)
+      bio->pos += (ptrdiff_t)chunk;
+    remaining -= chunk;
+  }
+  RB_GC_GUARD(str);
+}
+
+static inline void libbin_io_write_zeros(libbin_io_t *bio, size_t cnt) {
+  libbin_io_write_fill(bio, 0, cnt);
+}
+
+static inline void libbin_io_seek(libbin_io_t *bio, ptrdiff_t pos) {
+  if (bio->kind != LIBBIN_IO_GENERIC && pos >= 0) {
+    bio->pos = pos;
+    bio->dirty = 1;
+    return;
+  }
+  if (bio->non_seekable) {
+    if (pos == bio->pos)
+      return;
+    if (pos < bio->pos)
+      rb_raise(rb_eIOError, "cannot seek backwards on non-seekable stream (pos=%td, target=%td)", bio->pos, pos);
+    size_t delta = (size_t)(pos - bio->pos);
+    if (bio->writable)
+      libbin_io_write_zeros(bio, delta);
+    else
+      libbin_io_skip_read(bio, delta);
+    return;
+  }
+  libbin_io_sync_to_ruby(bio);
+  rb_funcall(bio->io, id_seek, 1, LL2NUM(pos));
+  libbin_io_sync_from_ruby(bio);
 }
 
 static inline VALUE libbin_io_readline_nul(libbin_io_t *bio) {
@@ -326,7 +462,27 @@ static inline VALUE libbin_io_readline_nul(libbin_io_t *bio) {
     return res;
   }
 #endif
-  return rb_funcall(bio->io, id_readline, 1, rb_str_nul);
+  if (rb_respond_to(bio->io, id_readline)) {
+    VALUE res = rb_funcall(bio->io, id_readline, 1, rb_str_nul);
+    if (bio->non_seekable && RB_TYPE_P(res, T_STRING))
+      bio->pos += (ptrdiff_t)RSTRING_LEN(res);
+    return res;
+  }
+  VALUE buf = rb_str_buf_new(32);
+  while (1) {
+    VALUE ch = rb_funcall(bio->io, id_read, 1, INT2FIX(1));
+    if (NIL_P(ch) || RSTRING_LEN(ch) == 0) {
+      if (RSTRING_LEN(buf) == 0)
+        rb_raise(rb_eEOFError, "end of file reached");
+      break;
+    }
+    rb_str_buf_cat(buf, RSTRING_PTR(ch), 1);
+    if (bio->non_seekable)
+      bio->pos += 1;
+    if (RSTRING_PTR(ch)[0] == '\0')
+      break;
+  }
+  return buf;
 }
 
 #endif

@@ -10,6 +10,8 @@ ID id_read, id_write, id_tell, id_seek, id_readline;
 ID id_string, id_pos, id_pos_eq, id_closed_read_p, id_closed_write_p, id_StringIO;
 ID id_default_big_p;
 static ID id_bytesize;
+static ID id_fill;
+static ID id_Padding;
 VALUE rb_str_nul;
 VALUE cStringIO_cached = Qnil;
 
@@ -32,9 +34,9 @@ static VALUE cScalar_always_align(VALUE self) {
 }
 
 static VALUE cScalar_singleton_method_added(VALUE self, VALUE mid) {
-  (void)self;
   (void)mid;
-  if (!libbin_defining_scalars)
+  if (!libbin_defining_scalars &&
+      (self == cScalar || libbin_lookup_scalar_kind(self) != SCALAR_NONE))
     libbin_scalar_overridden = 1;
   return Qnil;
 }
@@ -53,7 +55,7 @@ static inline void libbin_io_init_standalone(libbin_io_t *bio, VALUE io, int wri
     return;
   }
 #endif
-  libbin_io_init_generic(bio, io, writable);
+  libbin_io_init_generic_raw(bio, io, writable);
 }
 
 /* align() */
@@ -148,9 +150,17 @@ static VALUE CLASS ## _load(int argc, VALUE* argv, VALUE self) {               \
   (void)self;                                                                  \
   VALUE input;                                                                 \
   VALUE input_big;                                                             \
+  VALUE parent;                                                                \
   VALUE length;                                                                \
-  rb_scan_args(argc, argv, "14", &input, &input_big, NULL, NULL, &length);     \
+  rb_scan_args(argc, argv, "14", &input, &input_big, &parent, NULL, &length);  \
   int ibig = RTEST(NIL_P(input_big) ? rb_funcall(mLibBin, id_default_big_p, 0) : input_big); \
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, Qnil, 0);         \
+  if (pctx) {                                                                  \
+    libbin_ctx_sync_from_ruby(pctx);                                           \
+    VALUE res = CLASS ## _load_fast(&pctx->in_io, ibig, length);               \
+    libbin_ctx_sync_to_ruby(pctx);                                             \
+    return res;                                                                \
+  }                                                                            \
   libbin_io_t bio;                                                             \
   libbin_io_init_standalone(&bio, input, 0);                                   \
   return CLASS ## _load_fast(&bio, ibig, length);                              \
@@ -179,7 +189,7 @@ do {                                                                           \
       }                                                                        \
       rb_str_set_len(tmp, (long)cnt);                                          \
       if (bio->kind == LIBBIN_IO_GENERIC)                                      \
-        rb_funcall(bio->io, id_write, 1, tmp);                                 \
+        libbin_io_write_ruby_str(bio, tmp);                                    \
       else                                                                     \
         libbin_io_write_bytes(bio, RSTRING_PTR(tmp), cnt);                     \
       RB_GC_GUARD(tmp);                                                        \
@@ -218,9 +228,17 @@ static VALUE CLASS ## _dump(int argc, VALUE* argv, VALUE self) {                
   VALUE value;                                                                       \
   VALUE output;                                                                      \
   VALUE output_big;                                                                  \
+  VALUE parent;                                                                      \
   VALUE length;                                                                      \
-  rb_scan_args(argc, argv, "24", &value, &output, &output_big, NULL, NULL, &length); \
+  rb_scan_args(argc, argv, "24", &value, &output, &output_big, &parent, NULL, &length); \
   int obig = RTEST(NIL_P(output_big) ? rb_funcall(mLibBin, id_default_big_p, 0) : output_big); \
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, Qnil, output, 1);              \
+  if (pctx) {                                                                        \
+    libbin_ctx_sync_from_ruby(pctx);                                                 \
+    CLASS ## _dump_fast(value, &pctx->out_io, obig, length);                         \
+    libbin_ctx_sync_to_ruby(pctx);                                                   \
+    return Qnil;                                                                     \
+  }                                                                                  \
   libbin_io_t bio;                                                                   \
   libbin_io_init_standalone(&bio, output, 1);                                        \
   CLASS ## _dump_fast(value, &bio, obig, length);                                    \
@@ -254,7 +272,7 @@ do {                                                                            
         }                                                                                    \
         rb_str_set_len(out_str, (long)cnt);                                                  \
         if (out_io->kind == LIBBIN_IO_GENERIC)                                               \
-          rb_funcall(out_io->io, id_write, 1, out_str);                                      \
+          libbin_io_write_ruby_str(out_io, out_str);                                         \
         else                                                                                 \
           libbin_io_write_bytes(out_io, RSTRING_PTR(out_str), cnt);                          \
         RB_GC_GUARD(out_str);                                                                \
@@ -266,7 +284,7 @@ do {                                                                            
         rb_ary_store(res, i, RUBY_CONVERT(NATIVE_CONVERT(elem)));                            \
       }                                                                                      \
       if (out_io->kind == LIBBIN_IO_GENERIC && in_io->kind == LIBBIN_IO_GENERIC)             \
-        rb_funcall(out_io->io, id_write, 1, guard);                                          \
+        libbin_io_write_ruby_str(out_io, guard);                                             \
       else                                                                                   \
         libbin_io_write_bytes(out_io, src, cnt);                                             \
     }                                                                                        \
@@ -278,7 +296,7 @@ do {                                                                            
       elem = MAPPED_SWAP(elem);                                                              \
       libbin_io_write_bytes(out_io, &elem, sizeof(MAPPED_TYPE));                             \
     } else if (out_io->kind == LIBBIN_IO_GENERIC && in_io->kind == LIBBIN_IO_GENERIC) {      \
-      rb_funcall(out_io->io, id_write, 1, guard);                                            \
+      libbin_io_write_ruby_str(out_io, guard);                                               \
     } else {                                                                                 \
       libbin_io_write_bytes(out_io, &elem, sizeof(MAPPED_TYPE));                             \
     }                                                                                        \
@@ -320,10 +338,18 @@ static VALUE CLASS ## _convert(int argc, VALUE* argv, VALUE self) {             
   VALUE output;                                                                                   \
   VALUE input_big;                                                                                \
   VALUE output_big;                                                                               \
+  VALUE parent;                                                                                   \
   VALUE length;                                                                                   \
-  rb_scan_args(argc, argv, "25", &input, &output, &input_big, &output_big, NULL, NULL, &length);  \
+  rb_scan_args(argc, argv, "25", &input, &output, &input_big, &output_big, &parent, NULL, &length); \
   int ibig = RTEST(NIL_P(input_big) ? rb_funcall(mLibBin, id_default_big_p, 0) : input_big);      \
   int obig = NIL_P(output_big) ? !ibig : RTEST(output_big);                                       \
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, output, 2);                          \
+  if (pctx) {                                                                                     \
+    libbin_ctx_sync_from_ruby(pctx);                                                              \
+    VALUE res = CLASS ## _convert_fast(&pctx->in_io, &pctx->out_io, ibig, obig, length);          \
+    libbin_ctx_sync_to_ruby(pctx);                                                                \
+    return res;                                                                                   \
+  }                                                                                               \
   libbin_io_t in_io, out_io;                                                                      \
   libbin_io_init_standalone(&in_io, input, 0);                                                    \
   libbin_io_init_standalone(&out_io, output, 1);                                                  \
@@ -542,6 +568,8 @@ static VALUE cStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
       rb_raise(rb_eRuntimeError,
         "could not read enough data: got %ld needed %zu",
         NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
+    if (bio->non_seekable)
+      bio->pos += (ptrdiff_t)l;
     return str;
   }
   VALUE guard = Qnil;
@@ -553,27 +581,21 @@ static VALUE cStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
 
 static VALUE cStr_load(int argc, VALUE* argv, VALUE self) {
   (void)self;
-  VALUE input;
-  VALUE length;
-  rb_scan_args(argc, argv, "14", &input, NULL, NULL, NULL, &length);
+  VALUE input, parent, length;
+  rb_scan_args(argc, argv, "14", &input, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, Qnil, 0);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cStr_load_fast(&pctx->in_io, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
   libbin_io_t bio;
   libbin_io_init_standalone(&bio, input, 0);
   return cStr_load_fast(&bio, 0, length);
 }
 
-static void cStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
-  (void)output_big;
-  Check_Type(value, T_STRING);
-  if (NIL_P(length)) {
-    if (bio->kind == LIBBIN_IO_GENERIC)
-      rb_funcall(bio->io, id_write, 1, value);
-    else
-      libbin_io_write_bytes(bio, RSTRING_PTR(value), (size_t)RSTRING_LEN(value));
-    return;
-  }
-  long l = NUM2LONG(length);
-  if (l < 0)
-    rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
+static void cStr_dump_fixed(VALUE value, libbin_io_t *bio, long l) {
   long vl = RSTRING_LEN(value);
   if (bio->kind == LIBBIN_IO_GENERIC) {
     VALUE str;
@@ -587,7 +609,7 @@ static void cStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE 
       rb_str_resize(str, l);
       memset(RSTRING_PTR(str) + vl, 0, (size_t)(l - vl));
     }
-    rb_funcall(bio->io, id_write, 1, str);
+    libbin_io_write_ruby_str(bio, str);
   } else {
     long copy_len = vl > l ? l : vl;
     libbin_io_write_bytes(bio, RSTRING_PTR(value), (size_t)copy_len);
@@ -596,12 +618,30 @@ static void cStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE 
   }
 }
 
+static void cStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
+  (void)output_big;
+  Check_Type(value, T_STRING);
+  if (NIL_P(length)) {
+    libbin_io_write_ruby_str(bio, value);
+    return;
+  }
+  long l = NUM2LONG(length);
+  if (l < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
+  cStr_dump_fixed(value, bio, l);
+}
+
 static VALUE cStr_dump(int argc, VALUE* argv, VALUE self) {
   (void)self;
-  VALUE value;
-  VALUE output;
-  VALUE length;
-  rb_scan_args(argc, argv, "24", &value, &output, NULL, NULL, NULL, &length);
+  VALUE value, output, parent, length;
+  rb_scan_args(argc, argv, "24", &value, &output, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, Qnil, output, 1);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    cStr_dump_fast(value, &pctx->out_io, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return Qnil;
+  }
   libbin_io_t bio;
   libbin_io_init_standalone(&bio, output, 1);
   cStr_dump_fast(value, &bio, 0, length);
@@ -612,19 +652,21 @@ static VALUE cStr_convert_fast(libbin_io_t *in_io, libbin_io_t *out_io, int inpu
   (void)input_big;
   (void)output_big;
   VALUE str = cStr_load_fast(in_io, 0, length);
-  if (out_io->kind == LIBBIN_IO_GENERIC)
-    rb_funcall(out_io->io, id_write, 1, str);
-  else
-    libbin_io_write_bytes(out_io, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
+  libbin_io_write_ruby_str(out_io, str);
   return str;
 }
 
 static VALUE cStr_convert(int argc, VALUE* argv, VALUE self) {
   (void)self;
-  VALUE input;
-  VALUE output;
-  VALUE length;
-  rb_scan_args(argc, argv, "25", &input, &output, NULL, NULL, NULL, NULL, &length);
+  VALUE input, output, parent, length;
+  rb_scan_args(argc, argv, "25", &input, &output, NULL, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, output, 2);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cStr_convert_fast(&pctx->in_io, &pctx->out_io, 0, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
   libbin_io_t in_io, out_io;
   libbin_io_init_standalone(&in_io, input, 0);
   libbin_io_init_standalone(&out_io, output, 1);
@@ -643,6 +685,507 @@ static void define_cStr(void) {
   scalar_load_fns[SCALAR_STR] = cStr_load_fast;
   scalar_dump_fns[SCALAR_STR] = cStr_dump_fast;
   scalar_convert_fns[SCALAR_STR] = cStr_convert_fast;
+}
+
+/* ZStr: NUL-terminated / NUL-trimmed C string */
+static VALUE cZStr;
+
+static VALUE cZStr_align(VALUE self) {
+  (void)self;
+  return INT2FIX(1);
+}
+
+static VALUE cZStr_size(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE value;
+  VALUE length;
+  rb_scan_args(argc, argv, "14", &value, NULL, NULL, NULL, &length);
+  if (RTEST(length)) {
+    long n = NUM2LONG(length);
+    if (n < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %ld", n);
+    return length;
+  }
+  Check_Type(value, T_STRING);
+  return LONG2NUM(RSTRING_LEN(value) + 1);
+}
+
+static VALUE cZStr_shape(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE value, previous_offset, kind, length;
+  rb_scan_args(argc, argv, "15", &value, &previous_offset, NULL, NULL, &kind, &length);
+  if (NIL_P(previous_offset))
+    previous_offset = INT2FIX(0);
+  if (NIL_P(kind))
+    kind = cDataShape;
+  if (NIL_P(length)) {
+    Check_Type(value, T_STRING);
+    VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) + RSTRING_LEN(value)) };
+    return rb_class_new_instance(2, args, kind);
+  }
+  long long len = NUM2LL(length);
+  if (len < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %lld", len);
+  VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) - 1 + len) };
+  return rb_class_new_instance(2, args, kind);
+}
+
+static inline VALUE cZStr_trim_trailing_nul(VALUE str) {
+  long slen = RSTRING_LEN(str);
+  if (slen > 0 && RSTRING_PTR(str)[slen - 1] == '\0')
+    rb_str_resize(str, slen - 1);
+  return str;
+}
+
+static VALUE cZStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
+  (void)input_big;
+  if (NIL_P(length))
+    return cZStr_trim_trailing_nul(libbin_io_readline_nul(bio));
+  long l = NUM2LONG(length);
+  if (l < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
+  if (bio->kind == LIBBIN_IO_GENERIC) {
+    VALUE str = rb_funcall(bio->io, id_read, 1, length);
+    if (NIL_P(str) || RSTRING_LEN(str) < l)
+      rb_raise(rb_eRuntimeError,
+        "could not read enough data: got %ld needed %zu",
+        NIL_P(str) ? 0L : RSTRING_LEN(str), (size_t)l);
+    if (bio->non_seekable)
+      bio->pos += (ptrdiff_t)l;
+    const char *ptr = RSTRING_PTR(str);
+    const char *nul = (const char *)memchr(ptr, '\0', (size_t)l);
+    if (nul)
+      return rb_str_new(ptr, (long)(nul - ptr));
+    return str;
+  }
+  VALUE guard = Qnil;
+  const char *src = libbin_io_read_bytes(bio, (size_t)l, &guard);
+  const char *nul = (const char *)memchr(src, '\0', (size_t)l);
+  long keep = nul ? (long)(nul - src) : l;
+  VALUE res = rb_str_new(src, keep);
+  RB_GC_GUARD(guard);
+  return res;
+}
+
+static VALUE cZStr_load(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE input, parent, length;
+  rb_scan_args(argc, argv, "14", &input, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, Qnil, 0);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cZStr_load_fast(&pctx->in_io, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
+  libbin_io_t bio;
+  libbin_io_init_standalone(&bio, input, 0);
+  return cZStr_load_fast(&bio, 0, length);
+}
+
+static void cZStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
+  (void)output_big;
+  Check_Type(value, T_STRING);
+  if (NIL_P(length)) {
+    long vl = RSTRING_LEN(value);
+    if (bio->kind == LIBBIN_IO_GENERIC) {
+      VALUE tmp = rb_str_buf_new(vl + 1);
+      rb_str_cat(tmp, RSTRING_PTR(value), vl);
+      rb_str_cat(tmp, "\0", 1);
+      libbin_io_write_ruby_str(bio, tmp);
+      RB_GC_GUARD(tmp);
+    } else {
+      libbin_io_write_bytes(bio, RSTRING_PTR(value), (size_t)vl);
+      libbin_io_write_zeros(bio, 1);
+    }
+    return;
+  }
+  long l = NUM2LONG(length);
+  if (l < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
+  cStr_dump_fixed(value, bio, l);
+}
+
+static VALUE cZStr_dump(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE value, output, parent, length;
+  rb_scan_args(argc, argv, "24", &value, &output, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, Qnil, output, 1);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    cZStr_dump_fast(value, &pctx->out_io, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return Qnil;
+  }
+  libbin_io_t bio;
+  libbin_io_init_standalone(&bio, output, 1);
+  cZStr_dump_fast(value, &bio, 0, length);
+  return Qnil;
+}
+
+static VALUE cZStr_convert_fast(libbin_io_t *in_io, libbin_io_t *out_io, int input_big, int output_big, VALUE length) {
+  (void)input_big;
+  (void)output_big;
+  if (NIL_P(length)) {
+    VALUE raw = libbin_io_readline_nul(in_io);
+    libbin_io_write_ruby_str(out_io, raw);
+    return cZStr_trim_trailing_nul(raw);
+  }
+  VALUE raw = cStr_load_fast(in_io, 0, length);
+  libbin_io_write_ruby_str(out_io, raw);
+  long l = RSTRING_LEN(raw);
+  const char *ptr = RSTRING_PTR(raw);
+  const char *nul = (const char *)memchr(ptr, '\0', (size_t)l);
+  if (nul)
+    return rb_str_new(ptr, (long)(nul - ptr));
+  return raw;
+}
+
+static VALUE cZStr_convert(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE input, output, parent, length;
+  rb_scan_args(argc, argv, "25", &input, &output, NULL, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, output, 2);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cZStr_convert_fast(&pctx->in_io, &pctx->out_io, 0, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
+  libbin_io_t in_io, out_io;
+  libbin_io_init_standalone(&in_io, input, 0);
+  libbin_io_init_standalone(&out_io, output, 1);
+  return cZStr_convert_fast(&in_io, &out_io, 0, 0, length);
+}
+
+static void define_cZStr(void) {
+  cZStr = rb_define_class_under(cStructure, "ZStr", cScalar);
+  rb_define_singleton_method(cZStr, "align", cZStr_align, 0);
+  rb_define_singleton_method(cZStr, "size", cZStr_size, -1);
+  rb_define_singleton_method(cZStr, "shape", cZStr_shape, -1);
+  rb_define_singleton_method(cZStr, "load", cZStr_load, -1);
+  rb_define_singleton_method(cZStr, "dump", cZStr_dump, -1);
+  rb_define_singleton_method(cZStr, "convert", cZStr_convert, -1);
+  cScalar_classes[SCALAR_ZSTR] = cZStr;
+  scalar_load_fns[SCALAR_ZSTR] = cZStr_load_fast;
+  scalar_dump_fns[SCALAR_ZSTR] = cZStr_dump_fast;
+  scalar_convert_fns[SCALAR_ZSTR] = cZStr_convert_fast;
+}
+
+void libbin_copy_bytes(libbin_io_t *in_io, libbin_io_t *out_io, size_t cnt) {
+  size_t remaining = cnt;
+  while (remaining > 0) {
+    size_t chunk = remaining > 8192 ? 8192 : remaining;
+    VALUE guard = Qnil;
+    const char *src = libbin_io_read_bytes(in_io, chunk, &guard);
+    if (out_io->kind == LIBBIN_IO_GENERIC && in_io->kind == LIBBIN_IO_GENERIC &&
+        !NIL_P(guard) && RB_TYPE_P(guard, T_STRING) && (size_t)RSTRING_LEN(guard) == chunk)
+      libbin_io_write_ruby_str(out_io, guard);
+    else
+      libbin_io_write_bytes(out_io, src, chunk);
+    RB_GC_GUARD(guard);
+    remaining -= chunk;
+  }
+}
+
+static inline VALUE libbin_make_padding_shape(VALUE kind, VALUE start_val, VALUE end_val) {
+  VALUE shape_klass = kind;
+  if (shape_klass == cDataShape && rb_const_defined(cDataShape, id_Padding))
+    shape_klass = rb_const_get(cDataShape, id_Padding);
+  VALUE args[] = { start_val, end_val };
+  return rb_class_new_instance(2, args, shape_klass);
+}
+
+static inline uint8_t libbin_fill_byte_for_class(VALUE self) {
+  VALUE fill_val = rb_attr_get(self, id_fill);
+  if (NIL_P(fill_val))
+    return 0;
+  return (uint8_t)(NUM2INT(fill_val) & 0xff);
+}
+
+/* Skip: anonymous fixed-byte padding directive */
+static VALUE cSkip;
+
+static VALUE cSkip_align(VALUE self) {
+  (void)self;
+  return INT2FIX(1);
+}
+
+static VALUE cSkip_size(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE length;
+  rb_scan_args(argc, argv, "05", NULL, NULL, NULL, NULL, &length);
+  if (RTEST(length)) {
+    long long len = NUM2LL(length);
+    if (len < 0)
+      rb_raise(rb_eArgError, "length must be non-negative: %lld", len);
+    return length;
+  }
+  return INT2FIX(0);
+}
+
+static VALUE cSkip_shape(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE previous_offset, kind, length;
+  rb_scan_args(argc, argv, "06", NULL, &previous_offset, NULL, NULL, &kind, &length);
+  if (NIL_P(previous_offset))
+    previous_offset = INT2FIX(0);
+  if (NIL_P(kind))
+    kind = cDataShape;
+  long long len = RTEST(length) ? NUM2LL(length) : 0;
+  if (len < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %lld", len);
+  if (len == 0)
+    return Qnil;
+  ptrdiff_t pos = NUM2LL(previous_offset);
+  return libbin_make_padding_shape(kind, previous_offset, LL2NUM(pos + (ptrdiff_t)len - 1));
+}
+
+static VALUE cSkip_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
+  (void)input_big;
+  long len = RTEST(length) ? NUM2LONG(length) : 0;
+  if (len < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", len);
+  libbin_io_skip_read(bio, (size_t)len);
+  return Qnil;
+}
+
+static VALUE cSkip_load(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE input, parent, length;
+  rb_scan_args(argc, argv, "14", &input, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, Qnil, 0);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cSkip_load_fast(&pctx->in_io, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
+  libbin_io_t bio;
+  libbin_io_init_standalone(&bio, input, 0);
+  return cSkip_load_fast(&bio, 0, length);
+}
+
+static void cSkip_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
+  (void)value;
+  (void)output_big;
+  long len = RTEST(length) ? NUM2LONG(length) : 0;
+  if (len < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", len);
+  libbin_io_write_zeros(bio, (size_t)len);
+}
+
+static VALUE cSkip_dump(int argc, VALUE *argv, VALUE self) {
+  VALUE value, output, parent, length;
+  rb_scan_args(argc, argv, "24", &value, &output, NULL, &parent, NULL, &length);
+  (void)value;
+  long len = RTEST(length) ? NUM2LONG(length) : 0;
+  if (len < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", len);
+  uint8_t fill_byte = libbin_fill_byte_for_class(self);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, Qnil, output, 1);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    libbin_io_write_fill(&pctx->out_io, fill_byte, (size_t)len);
+    libbin_ctx_sync_to_ruby(pctx);
+    return Qnil;
+  }
+  libbin_io_t bio;
+  libbin_io_init_standalone(&bio, output, 1);
+  libbin_io_write_fill(&bio, fill_byte, (size_t)len);
+  return Qnil;
+}
+
+static VALUE cSkip_convert_fast(libbin_io_t *in_io, libbin_io_t *out_io, int input_big, int output_big, VALUE length) {
+  (void)input_big;
+  (void)output_big;
+  long len = RTEST(length) ? NUM2LONG(length) : 0;
+  if (len < 0)
+    rb_raise(rb_eArgError, "length must be non-negative: %ld", len);
+  libbin_copy_bytes(in_io, out_io, (size_t)len);
+  return Qnil;
+}
+
+static VALUE cSkip_convert(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE input, output, parent, length;
+  rb_scan_args(argc, argv, "25", &input, &output, NULL, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, output, 2);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cSkip_convert_fast(&pctx->in_io, &pctx->out_io, 0, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
+  libbin_io_t in_io, out_io;
+  libbin_io_init_standalone(&in_io, input, 0);
+  libbin_io_init_standalone(&out_io, output, 1);
+  return cSkip_convert_fast(&in_io, &out_io, 0, 0, length);
+}
+
+static void define_cSkip(void) {
+  cSkip = rb_define_class_under(cStructure, "Skip", cScalar);
+  rb_define_singleton_method(cSkip, "align", cSkip_align, 0);
+  rb_define_singleton_method(cSkip, "size", cSkip_size, -1);
+  rb_define_singleton_method(cSkip, "shape", cSkip_shape, -1);
+  rb_define_singleton_method(cSkip, "load", cSkip_load, -1);
+  rb_define_singleton_method(cSkip, "dump", cSkip_dump, -1);
+  rb_define_singleton_method(cSkip, "convert", cSkip_convert, -1);
+  cScalar_classes[SCALAR_SKIP] = cSkip;
+  scalar_load_fns[SCALAR_SKIP] = cSkip_load_fast;
+  scalar_dump_fns[SCALAR_SKIP] = cSkip_dump_fast;
+  scalar_convert_fns[SCALAR_SKIP] = cSkip_convert_fast;
+}
+
+/* AlignTo: pad/skip current stream position to a power-of-2 boundary */
+static VALUE cAlignTo;
+
+static inline size_t libbin_validate_align_arg(VALUE length) {
+  if (!RTEST(length))
+    rb_raise(rb_eRuntimeError, "alignment must be a power of 2");
+  long long al = NUM2LL(length);
+  if (al <= 0 || (al & (al - 1)) != 0)
+    rb_raise(rb_eRuntimeError, "alignment must be a power of 2");
+  return (size_t)al;
+}
+
+static VALUE cAlignTo_align(VALUE self) {
+  (void)self;
+  return INT2FIX(1);
+}
+
+static VALUE cAlignTo_size(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE previous_offset, length;
+  rb_scan_args(argc, argv, "05", NULL, &previous_offset, NULL, NULL, &length);
+  size_t al = libbin_validate_align_arg(length);
+  ptrdiff_t pos = NIL_P(previous_offset) ? 0 : NUM2LL(previous_offset);
+  size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+  return ULL2NUM(pad);
+}
+
+static VALUE cAlignTo_shape(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE previous_offset, kind, length;
+  rb_scan_args(argc, argv, "06", NULL, &previous_offset, NULL, NULL, &kind, &length);
+  if (NIL_P(previous_offset))
+    previous_offset = INT2FIX(0);
+  if (NIL_P(kind))
+    kind = cDataShape;
+  size_t al = libbin_validate_align_arg(length);
+  ptrdiff_t pos = NUM2LL(previous_offset);
+  size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+  if (pad == 0)
+    return Qnil;
+  return libbin_make_padding_shape(kind, previous_offset, LL2NUM(pos + (ptrdiff_t)pad - 1));
+}
+
+static VALUE cAlignTo_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
+  (void)input_big;
+  size_t al = libbin_validate_align_arg(length);
+  ptrdiff_t pos = libbin_io_tell(bio);
+  size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+  if (pad > 0)
+    libbin_io_skip_read(bio, pad);
+  return Qnil;
+}
+
+static VALUE cAlignTo_load(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE input, parent, length;
+  rb_scan_args(argc, argv, "14", &input, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, Qnil, 0);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cAlignTo_load_fast(&pctx->in_io, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
+  libbin_io_t bio;
+  libbin_io_init(&bio, input, 0);
+  return cAlignTo_load_fast(&bio, 0, length);
+}
+
+static void cAlignTo_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
+  (void)value;
+  (void)output_big;
+  size_t al = libbin_validate_align_arg(length);
+  ptrdiff_t pos = libbin_io_tell(bio);
+  size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+  if (pad > 0)
+    libbin_io_write_zeros(bio, pad);
+}
+
+static VALUE cAlignTo_dump(int argc, VALUE *argv, VALUE self) {
+  VALUE value, output, parent, length;
+  rb_scan_args(argc, argv, "24", &value, &output, NULL, &parent, NULL, &length);
+  (void)value;
+  size_t al = libbin_validate_align_arg(length);
+  uint8_t fill_byte = libbin_fill_byte_for_class(self);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, Qnil, output, 1);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    ptrdiff_t pos = libbin_io_tell(&pctx->out_io);
+    size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+    if (pad > 0)
+      libbin_io_write_fill(&pctx->out_io, fill_byte, pad);
+    libbin_ctx_sync_to_ruby(pctx);
+    return Qnil;
+  }
+  libbin_io_t bio;
+  libbin_io_init(&bio, output, 1);
+  ptrdiff_t pos = libbin_io_tell(&bio);
+  size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+  if (pad > 0)
+    libbin_io_write_fill(&bio, fill_byte, pad);
+  return Qnil;
+}
+
+static VALUE cAlignTo_convert_fast(libbin_io_t *in_io, libbin_io_t *out_io, int input_big, int output_big, VALUE length) {
+  (void)input_big;
+  (void)output_big;
+  size_t al = libbin_validate_align_arg(length);
+  ptrdiff_t pos = libbin_io_tell(in_io);
+  size_t pad = (size_t)((-pos) & (ptrdiff_t)(al - 1));
+  if (pad > 0)
+    libbin_copy_bytes(in_io, out_io, pad);
+  return Qnil;
+}
+
+static VALUE cAlignTo_convert(int argc, VALUE *argv, VALUE self) {
+  (void)self;
+  VALUE input, output, parent, length;
+  rb_scan_args(argc, argv, "25", &input, &output, NULL, NULL, &parent, NULL, &length);
+  libbin_ctx_t *pctx = libbin_ctx_from_parent(parent, input, output, 2);
+  if (pctx) {
+    libbin_ctx_sync_from_ruby(pctx);
+    VALUE res = cAlignTo_convert_fast(&pctx->in_io, &pctx->out_io, 0, 0, length);
+    libbin_ctx_sync_to_ruby(pctx);
+    return res;
+  }
+  libbin_io_t in_io, out_io;
+  if (input == output) {
+    libbin_io_init_generic(&in_io, input, 0);
+    libbin_io_init_generic(&out_io, output, 1);
+  } else {
+    libbin_io_init(&in_io, input, 0);
+    libbin_io_init(&out_io, output, 1);
+  }
+  return cAlignTo_convert_fast(&in_io, &out_io, 0, 0, length);
+}
+
+static void define_cAlignTo(void) {
+  cAlignTo = rb_define_class_under(cStructure, "AlignTo", cScalar);
+  rb_define_singleton_method(cAlignTo, "align", cAlignTo_align, 0);
+  rb_define_singleton_method(cAlignTo, "size", cAlignTo_size, -1);
+  rb_define_singleton_method(cAlignTo, "shape", cAlignTo_shape, -1);
+  rb_define_singleton_method(cAlignTo, "load", cAlignTo_load, -1);
+  rb_define_singleton_method(cAlignTo, "dump", cAlignTo_dump, -1);
+  rb_define_singleton_method(cAlignTo, "convert", cAlignTo_convert, -1);
+  cScalar_classes[SCALAR_ALIGN_TO] = cAlignTo;
+  scalar_load_fns[SCALAR_ALIGN_TO] = cAlignTo_load_fast;
+  scalar_dump_fns[SCALAR_ALIGN_TO] = cAlignTo_dump_fast;
+  scalar_convert_fns[SCALAR_ALIGN_TO] = cAlignTo_convert_fast;
 }
 
 libbin_scalar_kind_t libbin_lookup_scalar_kind(VALUE klass) {
@@ -681,6 +1224,8 @@ void define_cScalar(void) {
   id_closed_read_p = rb_intern("closed_read?");
   id_closed_write_p = rb_intern("closed_write?");
   id_StringIO = rb_intern("StringIO");
+  id_fill = rb_intern("@fill");
+  id_Padding = rb_intern("Padding");
 
   rb_str_nul = rb_obj_freeze(rb_str_new("", 1));
   rb_gc_register_mark_object(rb_str_nul);
@@ -702,5 +1247,8 @@ void define_cScalar(void) {
   MAKE_CALL_DEFINES(Flt);
   MAKE_CALL_DEFINES(Double);
   define_cStr();
+  define_cZStr();
+  define_cSkip();
+  define_cAlignTo();
   libbin_defining_scalars = 0;
 }
