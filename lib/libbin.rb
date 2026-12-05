@@ -1,4 +1,4 @@
-require "libbin_c.so"
+require "libbin_c"
 
 require_relative 'libbin/data_types'
 
@@ -49,7 +49,7 @@ module LibBin
 
     # @!visibility private
     def self.inherited(subclass)
-      subclass.instance_variable_set(:@fields, [])
+      subclass.instance_variable_set(:@fields, @fields ? @fields.dup : [])
     end
 
     # Returns the size of the structure
@@ -75,10 +75,11 @@ module LibBin
     # @return align
     def self.set_always_align(align)
       if align == true
-        @always_align = @fields.collect(&:align).select { |v| v }.max
-        @always_align = 0 unless align
+        @always_align = @fields.collect(&:align).select { |v| v }.max || 0
       else
-        raise "alignement must be a power of 2" if align && (align - 1) & align != 0
+        if align && (!align.kind_of?(Integer) || align <= 0 || (align - 1) & align != 0)
+          raise "alignment must be a power of 2"
+        end
         @always_align = align
       end
       align
