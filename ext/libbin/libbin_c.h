@@ -55,5 +55,6 @@ extern VALUE eLibBinError;
 extern VALUE eLibBinEOFError;
 extern VALUE eLibBinValidationError;
 extern VALUE eLibBinAlignmentError;
+extern VALUE sym_eof;
 
 #endif

@@ -25,6 +25,7 @@ typedef struct {
   VALUE io;               /* original Ruby IO / StringIO / String / IO::Buffer */
   VALUE buf_str;          /* backing Ruby String for STRINGIO / STRING, else Qnil */
   ptrdiff_t pos;          /* current byte cursor */
+  ptrdiff_t end_limit;    /* exclusive upper bound when >= 0, else -1 (unbounded) */
   libbin_io_kind_t kind;
   uint8_t writable;       /* 0 = read, 1 = write */
   uint8_t dirty;          /* 1 = StringIO#pos needs syncing back to Ruby */
@@ -37,6 +38,7 @@ extern ID id_write;
 extern ID id_tell;
 extern ID id_seek;
 extern ID id_readline;
+extern ID id_eof_p;
 extern ID id_string;
 extern ID id_pos;
 extern ID id_pos_eq;
@@ -78,6 +80,7 @@ static inline void libbin_io_init_generic_raw(libbin_io_t *bio, VALUE io, int wr
   bio->io = io;
   bio->buf_str = Qnil;
   bio->pos = 0;
+  bio->end_limit = -1;
   bio->kind = LIBBIN_IO_GENERIC;
   bio->writable = (uint8_t)writable;
   bio->dirty = 0;
@@ -104,6 +107,7 @@ static inline void libbin_io_init(libbin_io_t *bio, VALUE io, int writable) {
   bio->io = io;
   bio->buf_str = Qnil;
   bio->pos = 0;
+  bio->end_limit = -1;
   bio->kind = LIBBIN_IO_GENERIC;
   bio->writable = (uint8_t)writable;
   bio->dirty = 0;
@@ -212,6 +216,45 @@ static inline char *libbin_io_buffer_prepare_write(VALUE io, ptrdiff_t pos, size
 }
 #endif
 
+static inline ptrdiff_t libbin_io_effective_end(const libbin_io_t *bio, size_t actual_len) {
+  if (bio->end_limit >= 0 && (size_t)bio->end_limit < actual_len)
+    return bio->end_limit;
+  return (ptrdiff_t)actual_len;
+}
+
+static inline void libbin_io_check_generic_limit(libbin_io_t *bio, size_t cnt) {
+  if (bio->end_limit < 0)
+    return;
+  ptrdiff_t pos = libbin_io_tell(bio);
+  size_t rem = (pos >= 0 && pos < bio->end_limit) ? (size_t)(bio->end_limit - pos) : 0;
+  if (cnt > rem)
+    rb_raise(eLibBinEOFError, "could not read enough data: got %zu needed %zu", rem, cnt);
+}
+
+static inline int libbin_io_eof(libbin_io_t *bio) {
+  if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
+    ptrdiff_t eff = libbin_io_effective_end(bio, (size_t)RSTRING_LEN(bio->buf_str));
+    return bio->pos < 0 || bio->pos >= eff;
+  }
+#ifdef LIBBIN_HAVE_IO_BUFFER
+  if (bio->kind == LIBBIN_IO_BUFFER) {
+    void *raw_base = NULL;
+    size_t size = 0;
+    rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
+    if (!raw_base)
+      return 1;
+    ptrdiff_t eff = libbin_io_effective_end(bio, size);
+    return bio->pos < 0 || bio->pos >= eff;
+  }
+#endif
+  if (bio->end_limit >= 0) {
+    ptrdiff_t pos = libbin_io_tell(bio);
+    if (pos >= bio->end_limit)
+      return 1;
+  }
+  return RTEST(rb_funcall(bio->io, id_eof_p, 0));
+}
+
 static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VALUE *guard) {
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     if (cnt == 0) {
@@ -219,8 +262,8 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
       return "";
     }
     VALUE str = bio->buf_str;
-    long len = RSTRING_LEN(str);
-    libbin_io_check_bounds(bio->pos, (size_t)len, cnt);
+    ptrdiff_t eff = libbin_io_effective_end(bio, (size_t)RSTRING_LEN(str));
+    libbin_io_check_bounds(bio->pos, eff >= 0 ? (size_t)eff : 0, cnt);
     const char *ptr = RSTRING_PTR(str) + bio->pos;
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
@@ -238,7 +281,8 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
     if (!raw_base)
       rb_raise(eLibBinEOFError, "could not read enough data: got 0 needed %zu", cnt);
-    libbin_io_check_bounds(bio->pos, size, cnt);
+    ptrdiff_t eff = libbin_io_effective_end(bio, size);
+    libbin_io_check_bounds(bio->pos, eff >= 0 ? (size_t)eff : 0, cnt);
     const void *base;
     rb_io_buffer_get_bytes_for_reading(bio->io, &base, &size);
     const char *ptr = (const char *)base + bio->pos;
@@ -247,6 +291,7 @@ static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VAL
     return ptr;
   }
 #endif
+  libbin_io_check_generic_limit(bio, cnt);
   VALUE str = rb_funcall(bio->io, id_read, 1, ULL2NUM(cnt));
   if (NIL_P(str) || (size_t)RSTRING_LEN(str) < cnt)
     rb_raise(eLibBinEOFError,
@@ -263,8 +308,8 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
     return;
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     VALUE str = bio->buf_str;
-    long len = RSTRING_LEN(str);
-    libbin_io_check_bounds(bio->pos, (size_t)len, cnt);
+    ptrdiff_t eff = libbin_io_effective_end(bio, (size_t)RSTRING_LEN(str));
+    libbin_io_check_bounds(bio->pos, eff >= 0 ? (size_t)eff : 0, cnt);
     bio->pos += (ptrdiff_t)cnt;
     bio->dirty = 1;
     return;
@@ -276,11 +321,13 @@ static inline void libbin_io_skip_read(libbin_io_t *bio, size_t cnt) {
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
     if (!raw_base)
       rb_raise(eLibBinEOFError, "could not read enough data: got 0 needed %zu", cnt);
-    libbin_io_check_bounds(bio->pos, size, cnt);
+    ptrdiff_t eff = libbin_io_effective_end(bio, size);
+    libbin_io_check_bounds(bio->pos, eff >= 0 ? (size_t)eff : 0, cnt);
     bio->pos += (ptrdiff_t)cnt;
     return;
   }
 #endif
+  libbin_io_check_generic_limit(bio, cnt);
   size_t remaining = cnt;
   while (remaining > 0) {
     size_t chunk = remaining > 8192 ? 8192 : remaining;
@@ -441,13 +488,65 @@ static inline void libbin_io_seek(libbin_io_t *bio, ptrdiff_t pos) {
   libbin_io_sync_from_ruby(bio);
 }
 
+static inline VALUE libbin_io_read_to_eof(libbin_io_t *bio) {
+  if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
+    VALUE str = bio->buf_str;
+    ptrdiff_t eff = libbin_io_effective_end(bio, (size_t)RSTRING_LEN(str));
+    if (bio->pos < 0 || bio->pos >= eff)
+      return rb_str_new("", 0);
+    size_t rem = (size_t)(eff - bio->pos);
+    VALUE res = rb_str_new(RSTRING_PTR(str) + bio->pos, (long)rem);
+    bio->pos = eff;
+    bio->dirty = 1;
+    RB_GC_GUARD(str);
+    return res;
+  }
+#ifdef LIBBIN_HAVE_IO_BUFFER
+  if (bio->kind == LIBBIN_IO_BUFFER) {
+    void *raw_base = NULL;
+    size_t size = 0;
+    rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
+    if (!raw_base)
+      return rb_str_new("", 0);
+    ptrdiff_t eff = libbin_io_effective_end(bio, size);
+    if (bio->pos < 0 || bio->pos >= eff)
+      return rb_str_new("", 0);
+    const void *base;
+    rb_io_buffer_get_bytes_for_reading(bio->io, &base, &size);
+    eff = libbin_io_effective_end(bio, size);
+    size_t rem = bio->pos < eff ? (size_t)(eff - bio->pos) : 0;
+    VALUE res = rb_str_new((const char *)base + bio->pos, (long)rem);
+    bio->pos = eff;
+    return res;
+  }
+#endif
+  if (bio->end_limit >= 0) {
+    ptrdiff_t pos = libbin_io_tell(bio);
+    if (pos < 0 || pos >= bio->end_limit)
+      return rb_str_new("", 0);
+    size_t rem = (size_t)(bio->end_limit - pos);
+    VALUE str = rb_funcall(bio->io, id_read, 1, ULL2NUM(rem));
+    if (NIL_P(str))
+      return rb_str_new("", 0);
+    if (bio->non_seekable)
+      bio->pos += (ptrdiff_t)RSTRING_LEN(str);
+    return str;
+  }
+  VALUE str = rb_funcall(bio->io, id_read, 0);
+  if (NIL_P(str))
+    return rb_str_new("", 0);
+  if (bio->non_seekable)
+    bio->pos += (ptrdiff_t)RSTRING_LEN(str);
+  return str;
+}
+
 static inline VALUE libbin_io_readline_nul(libbin_io_t *bio) {
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     VALUE str = bio->buf_str;
-    long len = RSTRING_LEN(str);
-    if (bio->pos >= 0 && bio->pos < len) {
+    ptrdiff_t eff = libbin_io_effective_end(bio, (size_t)RSTRING_LEN(str));
+    if (bio->pos >= 0 && bio->pos < eff) {
       const char *start = RSTRING_PTR(str) + bio->pos;
-      size_t rem = (size_t)(len - bio->pos);
+      size_t rem = (size_t)(eff - bio->pos);
       const char *nul = (const char *)memchr(start, '\0', rem);
       size_t take = nul ? (size_t)(nul - start) + 1 : rem;
       VALUE res = rb_str_new(start, (long)take);
@@ -456,7 +555,7 @@ static inline VALUE libbin_io_readline_nul(libbin_io_t *bio) {
       RB_GC_GUARD(str);
       return res;
     }
-    if (bio->kind == LIBBIN_IO_STRING)
+    if (bio->kind == LIBBIN_IO_STRING || bio->end_limit >= 0)
       rb_raise(rb_eEOFError, "end of file reached");
     /* StringIO at/past EOF: delegate to Ruby StringIO#readline("\0") for exact EOFError */
     libbin_io_sync_to_ruby(bio);
@@ -467,12 +566,14 @@ static inline VALUE libbin_io_readline_nul(libbin_io_t *bio) {
     void *raw_base = NULL;
     size_t size = 0;
     rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
-    if (!raw_base || bio->pos < 0 || (size_t)bio->pos >= size)
+    ptrdiff_t eff = raw_base ? libbin_io_effective_end(bio, size) : 0;
+    if (!raw_base || bio->pos < 0 || bio->pos >= eff)
       rb_raise(rb_eEOFError, "end of file reached");
     const void *base;
     rb_io_buffer_get_bytes_for_reading(bio->io, &base, &size);
+    eff = libbin_io_effective_end(bio, size);
     const char *start = (const char *)base + bio->pos;
-    size_t rem = size - (size_t)bio->pos;
+    size_t rem = bio->pos < eff ? (size_t)(eff - bio->pos) : 0;
     const char *nul = (const char *)memchr(start, '\0', rem);
     size_t take = nul ? (size_t)(nul - start) + 1 : rem;
     VALUE res = rb_str_new(start, (long)take);
@@ -480,14 +581,21 @@ static inline VALUE libbin_io_readline_nul(libbin_io_t *bio) {
     return res;
   }
 #endif
-  if (rb_respond_to(bio->io, id_readline)) {
+  if (bio->end_limit < 0 && rb_respond_to(bio->io, id_readline)) {
     VALUE res = rb_funcall(bio->io, id_readline, 1, rb_str_nul);
     if (bio->non_seekable && RB_TYPE_P(res, T_STRING))
       bio->pos += (ptrdiff_t)RSTRING_LEN(res);
     return res;
   }
+  ptrdiff_t limit_rem = -1;
+  if (bio->end_limit >= 0) {
+    ptrdiff_t cur = libbin_io_tell(bio);
+    limit_rem = bio->end_limit - cur;
+    if (limit_rem <= 0)
+      rb_raise(rb_eEOFError, "end of file reached");
+  }
   VALUE buf = rb_str_buf_new(32);
-  while (1) {
+  while (limit_rem < 0 || RSTRING_LEN(buf) < limit_rem) {
     VALUE ch = rb_funcall(bio->io, id_read, 1, INT2FIX(1));
     if (NIL_P(ch) || RSTRING_LEN(ch) == 0) {
       if (RSTRING_LEN(buf) == 0)

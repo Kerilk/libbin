@@ -27,6 +27,7 @@ Gem::Specification.new do |s|
     'bug_tracker_uri'   => "#{s.homepage}/issues",
     'changelog_uri'     => "#{s.homepage}/blob/master/CHANGELOG.md",
   }
+  s.add_dependency 'bigdecimal'
   s.add_development_dependency 'float-formats', '~> 0.3', '>= 0.3.0'
   s.add_development_dependency 'minitest', '~> 5.0'
   s.add_development_dependency 'rake', '~> 13.0'

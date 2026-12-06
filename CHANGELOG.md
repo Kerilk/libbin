@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-06
+
+### Added
+- **Class-level endianness (`Structure.endian`)**: Declare `endian :little` / `endian :big` (or `nil` to clear) on any `Structure` subclass; inherited automatically by subclasses and inline `struct`/`union` definitions, while explicit `input_big`/`output_big` parameters and `convert` still take precedence.
+- **Bounded IO windows (`byte_size:` & `Structure.load(..., offset:, limit:)`)**:
+  - Added `offset:` and `limit:` keyword options to `Structure.load` so sub-structures can be parsed directly from an arbitrary byte slice of a `String`, `StringIO`, `IO::Buffer`, or `IO` without creating temporary slice/stream wrappers.
+  - Added per-field `byte_size:` option enforcing a hard input window during `load`/`convert` (restoring the previous bound via `rb_ensure` and advancing past trailing bytes or raising on overflow) and zero-padding to `byte_size:` during `dump`.
+- **EOF-bounded arrays & strings (`count: :eof`, `:eof` length)**:
+  - Added `count: :eof` to read elements until stream or `byte_size:`/`limit:` EOF (handling trailing alignment padding on `sequence: true` fields and guarding against zero-byte infinite loops).
+  - Added `:eof` length support to `Str` (`string :field, :eof`) and `ZStr` (`zstring :field, :eof`, trimming at NUL if present or reading to the window end).
+- **Enum ergonomics (`Enum.decode`/`Enum.encode`, enum bitfields)**:
+  - Exposed `Enum.decode` and `Enum.encode` class helpers (preserving unknown raw values).
+  - Added enum-typed `Bitfield` subfields via `field: [bits, MyEnum]` or `field: { bits:, enum: MyEnum }` on both compiled fast paths and generic fallback accessors.
+- **Extended floating-point scalar types (`Borland48`, `Float80`, `Float128`)**:
+  - Added `Borland48`/`Borland48_LE`/`Borland48_BE` (6-byte, decoded as `Float`), `Float80`/`Float80_LE`/`Float80_BE` (10-byte, decoded as `BigDecimal`), and `Float128`/`Float128_LE`/`Float128_BE` (16-byte, decoded as `BigDecimal`), with DSL helpers (`borland48`, `float80`, `float128` + `_le`/`_be`) and `TYPE_MAP` entries.
+  - Added runtime dependency on `bigdecimal` in `libbin.gemspec`.
+
+### Fixed
+- Fixed `LibBin::ValidationError` message formatting in `expect:` failures containing binary NUL bytes (previously raised `ArgumentError: string contains null byte` instead of `LibBin::ValidationError`).
+
 ## [2.1.0] - 2026-12-05
 
 ### Added

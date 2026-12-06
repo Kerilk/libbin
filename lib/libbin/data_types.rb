@@ -1,5 +1,6 @@
 require 'stringio'
 require_relative 'data_shape'
+require_relative 'ext_floats'
 
 module LibBin
 
@@ -108,10 +109,11 @@ module LibBin
     # @param align [Boolean, Integer] alignment requirement (power of 2, or +true+ for type alignment).
     # @param expect [Proc, Object] validator proc or expected equality value.
     # @param null_offset [Integer, false, nil] offset sentinel treated as absent (default +0+).
+    # @param byte_size [Integer, String, Proc, nil] bounded byte window size for reading/writing the field.
     # @return self
     def self.field(name, type = FIELD_TYPE_UNSET, length: nil, count: nil, offset: nil,
                    sequence: false, condition: nil, relative_offset: false,
-                   align: false, expect: nil, null_offset: 0)
+                   align: false, expect: nil, null_offset: 0, byte_size: nil)
       if type.equal?(FIELD_TYPE_UNSET)
         if name.is_a?(Class) && name < LibBin::Structure
           type = name
@@ -129,7 +131,7 @@ module LibBin
         align = resolve_align(type, align)
         set_fields_array(@fields + [Field::new(hidden, type, nil, nil, offset, sequence,
                                                condition, relative_offset, align, expect,
-                                               null_offset)])
+                                               null_offset, byte_size)])
         attr_accessor hidden
         promote_embedded_accessors(hidden, type)
         return self
@@ -138,7 +140,7 @@ module LibBin
       align = resolve_align(type, align)
       set_fields_array(@fields + [Field::new(name, type, length, count, offset, sequence,
                                              condition, relative_offset, align, expect,
-                                             null_offset)])
+                                             null_offset, byte_size)])
       if name
         attr_accessor name
       else
@@ -273,6 +275,15 @@ module LibBin
     define_scalar_constructor "PGHalf", :pghalf, :pghalf, "A half precision floating point scalar as used by PlatinumGames in certain formats"
     define_scalar_constructor "PGHalf_LE", :pghalf_le, :pghalf, "A half precision little endian floating point scalar as used by PlatinumGames in certain formats"
     define_scalar_constructor "PGHalf_BE", :pghalf_be, :pghalf, "A half precision big endian floating point scalar as used by PlatinumGames in certain formats"
+    define_scalar_constructor "Borland48", :borland48, :borland48, "A Borland/Turbo Pascal 48-bit real scalar"
+    define_scalar_constructor "Borland48_LE", :borland48_le, :borland48, "A little endian Borland/Turbo Pascal 48-bit real scalar"
+    define_scalar_constructor "Borland48_BE", :borland48_be, :borland48, "A big endian Borland/Turbo Pascal 48-bit real scalar"
+    define_scalar_constructor "Float80", :float80, :float80, "An 80-bit IEEE extended precision floating point scalar"
+    define_scalar_constructor "Float80_LE", :float80_le, :float80, "A little endian 80-bit IEEE extended precision floating point scalar"
+    define_scalar_constructor "Float80_BE", :float80_be, :float80, "A big endian 80-bit IEEE extended precision floating point scalar"
+    define_scalar_constructor "Float128", :float128, :float128, "A 128-bit IEEE quadruple precision floating point scalar"
+    define_scalar_constructor "Float128_LE", :float128_le, :float128, "A little endian 128-bit IEEE quadruple precision floating point scalar"
+    define_scalar_constructor "Float128_BE", :float128_be, :float128, "A big endian 128-bit IEEE quadruple precision floating point scalar"
 
     # @!parse
     #   # A string type, can be NULL terminated or have an arbitrary length.
@@ -354,6 +365,9 @@ module LibBin
       double: Double, double_le: Double_LE, double_be: Double_BE,
       half: Half, half_le: Half_LE, half_be: Half_BE,
       pghalf: PGHalf, pghalf_le: PGHalf_LE, pghalf_be: PGHalf_BE,
+      borland48: Borland48, borland48_le: Borland48_LE, borland48_be: Borland48_BE,
+      float80: Float80, float80_le: Float80_LE, float80_be: Float80_BE,
+      float128: Float128, float128_le: Float128_LE, float128_be: Float128_BE,
       string: Str, zstring: ZStr,
       utf16: UTF16, utf16_le: UTF16_LE, utf16_be: UTF16_BE
     }.freeze
@@ -443,7 +457,10 @@ module LibBin
     def self.define_embedded_type(name_or_klass, base_klass, error_msg, strict_subclass, **opts, &block)
       if block
         name = name_or_klass
-        klass = Class.new(base_klass, &block)
+        parent_endian = defined?(@__endian) ? @__endian : nil
+        klass = Class.new(base_klass)
+        klass.instance_variable_set(:@__endian, parent_endian) unless parent_endian.nil?
+        klass.class_eval(&block)
       elsif name_or_klass.is_a?(Class) &&
             (strict_subclass ? name_or_klass < base_klass : name_or_klass <= base_klass)
         name = nil

@@ -49,6 +49,20 @@ module LibBin
         end
         alias set_map map=
 
+        # Decode a raw integer into an enum symbol (returning +val+ unchanged if unmapped).
+        # @param val [Integer, Object] raw integer value
+        # @return [Symbol, Integer, Object]
+        def decode(val)
+          @map_to.fetch(val, val)
+        end
+
+        # Encode an enum symbol into its raw integer (returning +val+ unchanged if unmapped).
+        # @param val [Symbol, Integer] enum symbol or raw integer
+        # @return [Integer]
+        def encode(val)
+          @map_from.fetch(val, val)
+        end
+
         # @!visibility private
         def inherited(subclass)
           subclass.instance_variable_set(:@type, Int32)
