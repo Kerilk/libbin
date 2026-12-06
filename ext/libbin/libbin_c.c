@@ -3713,6 +3713,15 @@ static VALUE half_to_string_p(VALUE self, VALUE number, VALUE pack_str) {
   return rb_funcall(arr, id_pack, 1, pack_str);
 }
 
+static inline VALUE init_pinned_const(VALUE obj) {
+  rb_obj_freeze(obj);
+  rb_gc_register_mark_object(obj);
+#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
+  rb_ractor_make_shareable(obj);
+#endif
+  return obj;
+}
+
 static void define_cField(void) {
   id_gsub = rb_intern("gsub");
   id_eval = rb_intern("eval");
@@ -3721,20 +3730,12 @@ static void define_cField(void) {
     "module LibBin; class Structure; lambda { binding }.call; end; end");
   rb_gc_register_mark_object(rb_field_eval_binding);
 
-  rb_re_dot_dot = rb_obj_freeze(rb_reg_new_str(rb_str_new_cstr("(?<![\\w.])\\.\\.(?=[\\\\.]|$)"), 0));
-  rb_str___parent = rb_obj_freeze(rb_str_new_cstr("__parent"));
-  rb_str_backslash = rb_obj_freeze(rb_str_new_cstr("\\"));
-  rb_str_dot = rb_obj_freeze(rb_str_new_cstr("."));
-#ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
-  rb_ractor_make_shareable(rb_re_dot_dot);
-  rb_ractor_make_shareable(rb_str___parent);
-  rb_ractor_make_shareable(rb_str_backslash);
-  rb_ractor_make_shareable(rb_str_dot);
-#endif
-  rb_gc_register_mark_object(rb_re_dot_dot);
-  rb_gc_register_mark_object(rb_str___parent);
-  rb_gc_register_mark_object(rb_str_backslash);
-  rb_gc_register_mark_object(rb_str_dot);
+  VALUE pat = rb_str_new_cstr("(?<![\\w.])\\.\\.(?=[\\\\.]|$)");
+  RB_GC_GUARD(pat);
+  rb_re_dot_dot = init_pinned_const(rb_reg_new_str(pat, 0));
+  rb_str___parent = init_pinned_const(rb_str_new_cstr("__parent"));
+  rb_str_backslash = init_pinned_const(rb_str_new_cstr("\\"));
+  rb_str_dot = init_pinned_const(rb_str_new_cstr("."));
 
   cField = rb_define_class_under(cStructure, "Field", rb_cObject);
   rb_define_alloc_func(cField, cField_alloc);

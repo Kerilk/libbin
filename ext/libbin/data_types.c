@@ -1315,10 +1315,10 @@ void define_cScalar(void) {
   rb_gc_register_mark_object(sym_eof);
 
   rb_str_nul = rb_obj_freeze(rb_str_new("", 1));
+  rb_gc_register_mark_object(rb_str_nul);
 #ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
   rb_ractor_make_shareable(rb_str_nul);
 #endif
-  rb_gc_register_mark_object(rb_str_nul);
 
   if (rb_const_defined(rb_cObject, id_StringIO)) {
     cStringIO_cached = rb_const_get(rb_cObject, id_StringIO);
