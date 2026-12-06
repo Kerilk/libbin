@@ -19,6 +19,7 @@ module LibBin
     #     attr_reader :condition
     #     attr_reader :align
     #     attr_reader :expect
+    #     attr_reader :byte_size
     #
     #     # @method relative_offset?
     #     # Returns +true+ if the field offset should be relative to its parent.
