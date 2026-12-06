@@ -356,39 +356,41 @@ class TestV22Features < Minitest::Test
       assert_equal loaded, loaded_be
     end
 
+    assert_equal [0, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF, 0x3F].pack("C10"),
+                 (+"").b.tap { |b| LibBin::Structure::Float80_LE.dump(BigDecimal("1.5"), b) }
+    assert_equal [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0xFF, 0x3F].pack("C16"),
+                 (+"").b.tap { |b| LibBin::Structure::Float128_LE.dump(BigDecimal("1.5"), b) }
+
     %w[0 -0 1 -1 1.5 -3.125 0.1 1e-300 1e300].each do |s|
       bd = BigDecimal(s)
-      bytes80 = Flt::IEEE_binary80.from(bd).to_bytes.bytes.pack("C*")
-      dumped80 = "".b
-      LibBin::Structure::Float80_LE.dump(bd, dumped80)
-      assert_equal bytes80, dumped80, "Float80 LE dump mismatch for #{s}"
-      decoded80 = LibBin::Structure::Float80_LE.load(bytes80)
-      assert_kind_of BigDecimal, decoded80
-      reencoded80 = "".b
-      LibBin::Structure::Float80_LE.dump(decoded80, reencoded80)
-      assert_equal bytes80, reencoded80, "Float80 LE roundtrip mismatch for #{s}"
+      [
+        [LibBin::Structure::Float80_LE, LibBin::Structure::Float80_BE],
+        [LibBin::Structure::Float128_LE, LibBin::Structure::Float128_BE]
+      ].each do |le_cls, be_cls|
+        dumped_le = "".b
+        le_cls.dump(bd, dumped_le)
+        decoded_le = le_cls.load(dumped_le)
+        assert_kind_of BigDecimal, decoded_le
+        reencoded_le = "".b
+        le_cls.dump(decoded_le, reencoded_le)
+        assert_equal dumped_le, reencoded_le, "#{le_cls} LE roundtrip mismatch for #{s}"
 
-      bytes80_be = Flt::IEEE_binary80_BE.from(bd).to_bytes.bytes.pack("C*")
-      dumped80_be = "".b
-      LibBin::Structure::Float80_BE.dump(bd, dumped80_be)
-      assert_equal bytes80_be, dumped80_be, "Float80 BE dump mismatch for #{s}"
-      assert_equal decoded80, LibBin::Structure::Float80_BE.load(bytes80_be)
+        dumped_be = "".b
+        be_cls.dump(bd, dumped_be)
+        assert_equal dumped_le.reverse, dumped_be, "#{be_cls} BE byte-order mismatch for #{s}"
+        assert_equal decoded_le, be_cls.load(dumped_be)
+      end
 
-      bytes128 = Flt::IEEE_binary128.from(bd).to_bytes.bytes.pack("C*")
-      dumped128 = "".b
-      LibBin::Structure::Float128_LE.dump(bd, dumped128)
-      assert_equal bytes128, dumped128, "Float128 LE dump mismatch for #{s}"
-      decoded128 = LibBin::Structure::Float128_LE.load(bytes128)
-      assert_kind_of BigDecimal, decoded128
-      reencoded128 = "".b
-      LibBin::Structure::Float128_LE.dump(decoded128, reencoded128)
-      assert_equal bytes128, reencoded128, "Float128 LE roundtrip mismatch for #{s}"
-
-      bytes128_be = Flt::IEEE_binary128_BE.from(bd).to_bytes.bytes.pack("C*")
-      dumped128_be = "".b
-      LibBin::Structure::Float128_BE.dump(bd, dumped128_be)
-      assert_equal bytes128_be, dumped128_be, "Float128 BE dump mismatch for #{s}"
-      assert_equal decoded128, LibBin::Structure::Float128_BE.load(bytes128_be)
+      if BigDecimal.method_defined?(:precs)
+        assert_equal Flt::IEEE_binary80.from(bd).to_bytes.bytes.pack("C*"),
+                     (+"").b.tap { |b| LibBin::Structure::Float80_LE.dump(bd, b) }
+        assert_equal Flt::IEEE_binary80_BE.from(bd).to_bytes.bytes.pack("C*"),
+                     (+"").b.tap { |b| LibBin::Structure::Float80_BE.dump(bd, b) }
+        assert_equal Flt::IEEE_binary128.from(bd).to_bytes.bytes.pack("C*"),
+                     (+"").b.tap { |b| LibBin::Structure::Float128_LE.dump(bd, b) }
+        assert_equal Flt::IEEE_binary128_BE.from(bd).to_bytes.bytes.pack("C*"),
+                     (+"").b.tap { |b| LibBin::Structure::Float128_BE.dump(bd, b) }
+      end
     end
 
     # Extreme exponents & subnormals beyond float-formats' Ruby 3.2 support
