@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Fixed `LibBin::ValidationError` message formatting in `expect:` failures containing binary NUL bytes (previously raised `ArgumentError: string contains null byte` instead of `LibBin::ValidationError`).
+- Fixed C GC root registration ordering during `define_cField` and `define_data_types` initialization (`rb_re_dot_dot` and string constants are now pinned with `rb_gc_register_mark_object` immediately upon creation).
 
 ## [2.1.0] - 2026-12-05
 
