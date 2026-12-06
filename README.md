@@ -406,13 +406,42 @@ end
 `Structure.{load,dump,convert}` directly fast-path `String`, `StringIO`, and `IO::Buffer`, and track byte offsets across sequential non-seekable streams (`IO.pipe`, `Zlib::GzipReader`/`GzipWriter`, or minimal `read`/`write` objects) — including `align:`, `align_to`, `skip`, and `stride`:
 
 ```ruby
-# Load directly from an ASCII-8BIT String or IO::Buffer, or dump into a String:
-obj = AssetHeader.load(bytes, false)
-out = "".b
-AssetHeader.dump(obj, out, false)
+  # Load directly from an ASCII-8BIT String or IO::Buffer, or dump into a String:
+  obj = AssetHeader.load(bytes, false)
+  out = "".b
+  AssetHeader.dump(obj, out, false)
 
-# Stream sequentially through Zlib::GzipReader / IO.pipe:
-Zlib::GzipReader.open("packet.bin.gz") { |gz| PaddedEntry.load(gz, false) }
+  # Load from an explicit slice window without allocating a StringIO wrapper:
+  slice_obj = AssetHeader.load(bytes, offset: 64, limit: 128)
+
+  # Stream sequentially through Zlib::GzipReader / IO.pipe:
+  Zlib::GzipReader.open("packet.bin.gz") { |gz| PaddedEntry.load(gz, false) }
+```
+
+### Bounded Windows, Class Endianness, Enum Bitfields & Extended Floats (`2.2.0`)
+
+```ruby
+class Kind < LibBin::Structure::Enum
+  set_map(foo: 1, bar: 2)
+end
+
+class Packet < LibBin::Structure
+  endian :little                        # inherited by subclasses & inline struct/union
+
+  uint32 :magic, expect: "MAG\x00".b
+  bitfield :flags, {
+    kind:   [4, Kind],                  # enum-typed bitfield subfield
+    active: :bool
+  }, size: 16
+  uint16 :payload_size
+  struct :payload, byte_size: :payload_size do
+    zstring :name, :eof                 # NUL-trimmed or terminated at payload_size boundary
+    uint16  :items, count: :eof         # read remaining bytes inside byte_size window
+  end
+  float80_le  :precision80              # decoded as BigDecimal
+  float128_le :precision128             # decoded as BigDecimal
+  borland48   :pascal48                 # decoded as Float
+end
 ```
 
 ### Reverse-Engineering Layout Inspection (`DataShape`)

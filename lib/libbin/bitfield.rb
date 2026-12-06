@@ -58,22 +58,33 @@ module LibBin
         def map=(m)
           raise "map already set" if defined?(@map) && @map
           parsed = {}
+          enums = []
           used = 0
           m.each do |k, spec|
-            bits, field_signed, is_bool = parse_bit_spec(k, spec)
+            bits, field_signed, is_bool, enum_class = parse_bit_spec(k, spec)
             raise ArgumentError, "bit count must be a non-negative Integer: #{bits.inspect}" unless bits.is_a?(Integer) && bits >= 0
             used += bits if bits > 0
-            parsed[k] = [bits, k.to_sym, :"#{k}=", field_signed, is_bool].freeze
+            enum_idx = nil
+            if enum_class
+              enum_idx = enums.length
+              enums << enum_class
+            end
+            parsed[k] = [bits, k.to_sym, :"#{k}=", field_signed, is_bool, enum_class, enum_idx].freeze
           end
           validate_msb_width!(used) if defined?(@bit_order) && @bit_order == :msb
           parsed.freeze
+          enums.freeze
           if defined?(Ractor) && parsed.all? { |k, v| Ractor.shareable?(k) && Ractor.shareable?(v) }
             Ractor.make_shareable(parsed)
           end
+          if defined?(Ractor) && enums.all? { |e| Ractor.shareable?(e) }
+            Ractor.make_shareable(enums)
+          end
           @map = parsed
+          @__enums = enums
           @compiling_accessors = true
           begin
-            parsed.each do |k, (_, _, _, _, is_bool)|
+            parsed.each do |k, (_, _, _, _, is_bool, _, _)|
               attr_accessor k
               alias_method :"#{k}?", k if is_bool
             end
@@ -84,6 +95,11 @@ module LibBin
           m
         end
         alias set_map map=
+
+        # @!visibility private
+        def __enum_at(idx)
+          @__enums[idx]
+        end
 
         # @!visibility private
         def inherited(subclass)
@@ -102,7 +118,7 @@ module LibBin
             return
           end
           return unless defined?(@map) && @map
-          return unless @map.any? { |_, (_, g, s, _, _)| g == mid || s == mid }
+          return unless @map.any? { |_, (_, g, s, _, _, _, _)| g == mid || s == mid }
 
           @custom_accessors = true
           return unless defined?(@compiled_fast) && @compiled_fast
@@ -137,7 +153,7 @@ module LibBin
           get_lines = ["val = 0"]
           init_lines = ["@__remainder = 0"]
 
-          @map.each do |k, (bits, _, _, field_signed, is_bool)|
+          @map.each do |k, (bits, _, _, field_signed, is_bool, enum_class, enum_idx)|
             init_lines << "@#{k} = nil"
             next if bits <= 0
 
@@ -157,14 +173,25 @@ module LibBin
               get_lines << "val |= (1 << #{shift}) if @#{k} && @#{k} != 0"
             else
               use_signed = field_signed.nil? ? default_signed : field_signed
-              if use_signed
-                f_sign = 1 << (bits - 1)
-                f_wrap = 1 << bits
-                set_lines << "tmp = #{shifted_expr} & #{mask}; @#{k} = tmp >= #{f_sign} ? tmp - #{f_wrap} : tmp"
+              if enum_class
+                if use_signed
+                  f_sign = 1 << (bits - 1)
+                  f_wrap = 1 << bits
+                  set_lines << "tmp = #{shifted_expr} & #{mask}; tmp -= #{f_wrap} if tmp >= #{f_sign}; @#{k} = self.class.__enum_at(#{enum_idx}).decode(tmp)"
+                else
+                  set_lines << "@#{k} = self.class.__enum_at(#{enum_idx}).decode(#{shifted_expr} & #{mask})"
+                end
+                masked_raw = "(self.class.__enum_at(#{enum_idx}).encode(@#{k}) & #{mask})"
               else
-                set_lines << "@#{k} = #{shifted_expr} & #{mask}"
+                if use_signed
+                  f_sign = 1 << (bits - 1)
+                  f_wrap = 1 << bits
+                  set_lines << "tmp = #{shifted_expr} & #{mask}; @#{k} = tmp >= #{f_sign} ? tmp - #{f_wrap} : tmp"
+                else
+                  set_lines << "@#{k} = #{shifted_expr} & #{mask}"
+                end
+                masked_raw = "(@#{k} & #{mask})"
               end
-              masked_raw = "(@#{k} & #{mask})"
               get_lines << (shift == 0 ? "val |= #{masked_raw}" : "val |= (#{masked_raw} << #{shift})")
             end
           end
@@ -220,11 +247,23 @@ module LibBin
         def parse_bit_spec(k, spec)
           case spec
           when Integer
-            [spec, nil, false]
+            [spec, nil, false, nil]
           when :bool
-            [1, false, true]
+            [1, false, true, nil]
+          when Array
+            unless spec.length == 2 && spec[1].is_a?(Class) && spec[1] < Enum
+              raise ArgumentError, "unsupported bitfield array spec for #{k.inspect}: #{spec.inspect}"
+            end
+            [spec[0], nil, false, spec[1]]
           when Hash
             is_bool = !!(spec[:bool] || spec[:type] == :bool)
+            enum_class = spec[:enum]
+            if enum_class
+              unless enum_class.is_a?(Class) && enum_class < Enum
+                raise ArgumentError, "bitfield :enum for #{k.inspect} must be a LibBin::Structure::Enum subclass"
+              end
+              raise ArgumentError, "bitfield entry #{k.inspect} cannot be both :bool and :enum" if is_bool
+            end
             if spec.key?(:bits)
               bits = spec[:bits]
             elsif is_bool
@@ -234,7 +273,7 @@ module LibBin
             end
             raise ArgumentError, "boolean bitfield entry #{k.inspect} must be 1 bit" if is_bool && bits != 1
             field_signed = spec.key?(:signed) ? !!spec[:signed] : (is_bool ? false : nil)
-            [bits, field_signed, is_bool]
+            [bits, field_signed, is_bool, enum_class]
           else
             raise ArgumentError, "unsupported bitfield spec for #{k.inspect}: #{spec.inspect}"
           end
@@ -289,7 +328,7 @@ module LibBin
         default_signed = self.class.signed
         msb = self.class.bit_order == :msb
         cursor = msb ? num_bits : 0
-        self.class.map.each do |_, (bits, _, s, field_signed, is_bool)|
+        self.class.map.each do |_, (bits, _, s, field_signed, is_bool, enum_class, _)|
           next if bits <= 0
           if msb
             cursor -= bits
@@ -305,7 +344,7 @@ module LibBin
           else
             use_signed = field_signed.nil? ? default_signed : field_signed
             tmp -= (1 << bits) if use_signed && tmp >= (1 << (bits - 1))
-            send(s, tmp)
+            send(s, enum_class ? enum_class.decode(tmp) : tmp)
           end
         end
         @__remainder = uval
@@ -318,7 +357,7 @@ module LibBin
         val = 0
         msb = self.class.bit_order == :msb
         cursor = msb ? num_bits : 0
-        self.class.map.each do |_, (bits, g, _, _, is_bool)|
+        self.class.map.each do |_, (bits, g, _, _, is_bool, enum_class, _)|
           next if bits <= 0
           if msb
             cursor -= bits
@@ -328,7 +367,12 @@ module LibBin
             cursor += bits
           end
           raw = send(g)
-          vbits = is_bool ? ((raw && raw != 0) ? 1 : 0) : (raw & ((1 << bits) - 1))
+          if is_bool
+            vbits = (raw && raw != 0) ? 1 : 0
+          else
+            enc = enum_class ? enum_class.encode(raw) : raw
+            vbits = enc & ((1 << bits) - 1)
+          end
           val |= (vbits << shift)
         end
         val |= @__remainder

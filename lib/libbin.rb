@@ -146,6 +146,7 @@ module LibBin
     def self.inherited(subclass)
       subclass.send(:set_fields_array, @fields ? @fields : [])
       subclass.instance_variable_set(:@stride, defined?(@stride) ? @stride : nil)
+      subclass.instance_variable_set(:@__endian, defined?(@__endian) ? @__endian : nil)
     end
 
     # @!visibility private
@@ -233,6 +234,44 @@ module LibBin
       end
       Structure.__bump_override_gen
       val
+    end
+
+    ENDIAN_UNSET = Object.new.freeze
+    private_constant :ENDIAN_UNSET
+
+    # Set or get the default endianness for this structure class and subclasses.
+    # @param val [:little, :big, nil] endianness symbol, or nil to inherit LibBin.big
+    # @return [self, :little, :big, nil]
+    def self.endian(val = ENDIAN_UNSET)
+      if val.equal?(ENDIAN_UNSET)
+        return nil unless defined?(@__endian) && !@__endian.nil?
+        return @__endian ? :big : :little
+      end
+      self.endian = val
+      self
+    end
+
+    # Set the default endianness for this structure class and subclasses.
+    # @param val [:little, :big, nil] endianness symbol, or nil to inherit LibBin.big
+    # @return [:little, :big, nil]
+    def self.endian=(val)
+      case val
+      when :little
+        @__endian = false
+      when :big
+        @__endian = true
+      when nil
+        @__endian = nil
+      else
+        raise ArgumentError, "endian must be :little, :big, or nil (got #{val.inspect})"
+      end
+      val
+    end
+
+    # Return +true+ for big-endian, +false+ for little-endian, or +nil+ if unset.
+    # @return [Boolean, nil]
+    def self.endian_big
+      defined?(@__endian) ? @__endian : nil
     end
 
     class << self

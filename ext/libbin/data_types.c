@@ -6,13 +6,14 @@ VALUE cDataShape;
 VALUE cDataRange;
 VALUE cScalar;
 
-ID id_read, id_write, id_tell, id_seek, id_readline;
+ID id_read, id_write, id_tell, id_seek, id_readline, id_eof_p;
 ID id_string, id_pos, id_pos_eq, id_closed_read_p, id_closed_write_p, id_StringIO;
 ID id_default_big_p;
 static ID id_bytesize;
 static ID id_fill;
 static ID id_Padding;
 VALUE rb_str_nul;
+VALUE sym_eof = Qnil;
 VALUE cStringIO_cached = Qnil;
 
 int libbin_scalar_overridden = 0;
@@ -570,7 +571,7 @@ static VALUE cStr_size(int argc, VALUE* argv, VALUE self) {
   VALUE value;
   VALUE length;
   rb_scan_args(argc, argv, "14", &value, NULL, NULL, NULL, &length);
-  if (RTEST(length))
+  if (RTEST(length) && length != sym_eof)
     return length;
   else
     return rb_funcall(value, id_bytesize, 0);
@@ -587,7 +588,7 @@ static VALUE cStr_shape(int argc, VALUE* argv, VALUE self) {
     previous_offset = INT2FIX(0);
   if (NIL_P(kind))
     kind = cDataShape;
-  if (NIL_P(length)) {
+  if (NIL_P(length) || length == sym_eof) {
     Check_Type(value, T_STRING);
     VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) - 1 + RSTRING_LEN(value)) };
     return rb_class_new_instance(2, args, kind);
@@ -601,6 +602,7 @@ static VALUE cStr_shape(int argc, VALUE* argv, VALUE self) {
 }
 
 static inline VALUE libbin_io_read_ruby_str(libbin_io_t *bio, long l, VALUE length) {
+  libbin_io_check_generic_limit(bio, (size_t)l);
   VALUE str = rb_funcall(bio->io, id_read, 1, length);
   if (NIL_P(str) || RSTRING_LEN(str) < l)
     rb_raise(eLibBinEOFError,
@@ -615,6 +617,8 @@ static VALUE cStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   (void)input_big;
   if (NIL_P(length))
     return libbin_io_readline_nul(bio);
+  if (length == sym_eof)
+    return libbin_io_read_to_eof(bio);
   long l = NUM2LONG(length);
   if (l < 0)
     rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
@@ -669,7 +673,7 @@ static void cStr_dump_fixed(VALUE value, libbin_io_t *bio, long l) {
 static void cStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
   (void)output_big;
   Check_Type(value, T_STRING);
-  if (NIL_P(length)) {
+  if (NIL_P(length) || length == sym_eof) {
     libbin_io_write_ruby_str(bio, value);
     return;
   }
@@ -748,6 +752,10 @@ static VALUE cZStr_size(int argc, VALUE *argv, VALUE self) {
   VALUE value;
   VALUE length;
   rb_scan_args(argc, argv, "14", &value, NULL, NULL, NULL, &length);
+  if (length == sym_eof) {
+    Check_Type(value, T_STRING);
+    return LONG2NUM(RSTRING_LEN(value));
+  }
   if (RTEST(length)) {
     long n = NUM2LONG(length);
     if (n < 0)
@@ -771,6 +779,11 @@ static VALUE cZStr_shape(int argc, VALUE *argv, VALUE self) {
     VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) + RSTRING_LEN(value)) };
     return rb_class_new_instance(2, args, kind);
   }
+  if (length == sym_eof) {
+    Check_Type(value, T_STRING);
+    VALUE args[] = { previous_offset, LL2NUM(NUM2LL(previous_offset) - 1 + RSTRING_LEN(value)) };
+    return rb_class_new_instance(2, args, kind);
+  }
   long long len = NUM2LL(length);
   if (len < 0)
     rb_raise(rb_eArgError, "length must be non-negative: %lld", len);
@@ -785,21 +798,26 @@ static inline VALUE cZStr_trim_trailing_nul(VALUE str) {
   return str;
 }
 
+static inline VALUE cZStr_slice_at_first_nul(VALUE str) {
+  long l = RSTRING_LEN(str);
+  const char *ptr = RSTRING_PTR(str);
+  const char *nul = (const char *)memchr(ptr, '\0', (size_t)l);
+  if (nul)
+    return rb_str_new(ptr, (long)(nul - ptr));
+  return str;
+}
+
 static VALUE cZStr_load_fast(libbin_io_t *bio, int input_big, VALUE length) {
   (void)input_big;
   if (NIL_P(length))
     return cZStr_trim_trailing_nul(libbin_io_readline_nul(bio));
+  if (length == sym_eof)
+    return cZStr_slice_at_first_nul(libbin_io_read_to_eof(bio));
   long l = NUM2LONG(length);
   if (l < 0)
     rb_raise(rb_eArgError, "length must be non-negative: %ld", l);
-  if (bio->kind == LIBBIN_IO_GENERIC) {
-    VALUE str = libbin_io_read_ruby_str(bio, l, length);
-    const char *ptr = RSTRING_PTR(str);
-    const char *nul = (const char *)memchr(ptr, '\0', (size_t)l);
-    if (nul)
-      return rb_str_new(ptr, (long)(nul - ptr));
-    return str;
-  }
+  if (bio->kind == LIBBIN_IO_GENERIC)
+    return cZStr_slice_at_first_nul(libbin_io_read_ruby_str(bio, l, length));
   VALUE guard = Qnil;
   const char *src = libbin_io_read_bytes(bio, (size_t)l, &guard);
   const char *nul = (const char *)memchr(src, '\0', (size_t)l);
@@ -828,6 +846,10 @@ static VALUE cZStr_load(int argc, VALUE *argv, VALUE self) {
 static void cZStr_dump_fast(VALUE value, libbin_io_t *bio, int output_big, VALUE length) {
   (void)output_big;
   Check_Type(value, T_STRING);
+  if (length == sym_eof) {
+    libbin_io_write_ruby_str(bio, value);
+    return;
+  }
   if (NIL_P(length)) {
     long vl = RSTRING_LEN(value);
     if (bio->kind == LIBBIN_IO_GENERIC) {
@@ -875,12 +897,7 @@ static VALUE cZStr_convert_fast(libbin_io_t *in_io, libbin_io_t *out_io, int inp
   }
   VALUE raw = cStr_load_fast(in_io, 0, length);
   libbin_io_write_ruby_str(out_io, raw);
-  long l = RSTRING_LEN(raw);
-  const char *ptr = RSTRING_PTR(raw);
-  const char *nul = (const char *)memchr(ptr, '\0', (size_t)l);
-  if (nul)
-    return rb_str_new(ptr, (long)(nul - ptr));
-  return raw;
+  return cZStr_slice_at_first_nul(raw);
 }
 
 static VALUE cZStr_convert(int argc, VALUE *argv, VALUE self) {
@@ -1282,6 +1299,7 @@ void define_cScalar(void) {
   id_tell = rb_intern("tell");
   id_seek = rb_intern("seek");
   id_readline = rb_intern("readline");
+  id_eof_p = rb_intern("eof?");
   id_bytesize = rb_intern("bytesize");
   id_default_big_p = rb_intern("default_big?");
   id_string = rb_intern("string");
@@ -1292,6 +1310,9 @@ void define_cScalar(void) {
   id_StringIO = rb_intern("StringIO");
   id_fill = rb_intern("@fill");
   id_Padding = rb_intern("Padding");
+
+  sym_eof = ID2SYM(rb_intern("eof"));
+  rb_gc_register_mark_object(sym_eof);
 
   rb_str_nul = rb_obj_freeze(rb_str_new("", 1));
 #ifdef HAVE_RB_RACTOR_MAKE_SHAREABLE
