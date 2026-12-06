@@ -54,7 +54,7 @@ module LibBin
     # Define a union member sharing offset 0 (or embed an anonymous {Structure}/{Union} when +name+ is nil).
     def self.field(name, type = FIELD_TYPE_UNSET, length: nil, count: nil, offset: nil,
                    sequence: false, condition: nil, relative_offset: false,
-                   align: false, expect: nil, null_offset: 0)
+                   align: false, expect: nil, null_offset: 0, byte_size: nil)
       if type.equal?(FIELD_TYPE_UNSET)
         if name.is_a?(Class) && name < LibBin::Structure
           type = name
@@ -74,7 +74,8 @@ module LibBin
         hidden = :"__anon_#{@fields.length}"
         self.field(hidden, type, offset: offset, sequence: sequence,
                    condition: condition, relative_offset: relative_offset,
-                   align: align, expect: expect, null_offset: null_offset)
+                   align: align, expect: expect, null_offset: null_offset,
+                   byte_size: byte_size)
         type.__promoted_accessors.each do |mname|
           msetter = :"#{mname}="
           define_method(mname) do
@@ -92,7 +93,7 @@ module LibBin
 
       align = resolve_align(type, align)
       f = Field::new(name, type, length, count, offset, sequence,
-                     condition, relative_offset, align, expect, null_offset)
+                     condition, relative_offset, align, expect, null_offset, byte_size)
       set_fields_array(@fields + [f])
       @union_size = nil
 

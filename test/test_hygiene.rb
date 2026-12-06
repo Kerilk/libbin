@@ -237,7 +237,7 @@ class LibBinHygieneTest < Minitest::Test
 
   def test_alignment_and_structural_errors
     assert_raises(LibBin::AlignmentError) do
-      LibBin::Structure::Field.new(:x, LibBin::Structure::UInt32, nil, nil, nil, false, nil, false, 3, nil, 0)
+      LibBin::Structure::Field.new(:x, LibBin::Structure::UInt32, nil, nil, nil, false, nil, false, 3, nil, 0, nil)
     end
     assert_raises(LibBin::AlignmentError) do
       LibBin::Structure::AlignTo.load("".b, false, nil, nil, 6)

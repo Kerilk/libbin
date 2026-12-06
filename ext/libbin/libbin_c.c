@@ -137,21 +137,20 @@ static inline VALUE cField_preprocess_expression(VALUE expression) {
     return expression;
 }
 
-static VALUE cField_initialize(int argc, VALUE *argv, VALUE self) {
-  if (argc < 11 || argc > 12)
-    rb_error_arity(argc, 11, 12);
-  VALUE name            = argv[0];
-  VALUE type            = argv[1];
-  VALUE length          = argv[2];
-  VALUE count           = argv[3];
-  VALUE offset          = argv[4];
-  VALUE sequence        = argv[5];
-  VALUE condition       = argv[6];
-  VALUE relative_offset = argv[7];
-  VALUE align           = argv[8];
-  VALUE expect          = argv[9];
-  VALUE null_offset     = argv[10];
-  VALUE byte_size       = argc >= 12 ? argv[11] : Qnil;
+static VALUE cField_initialize(
+    VALUE self,
+    VALUE name,
+    VALUE type,
+    VALUE length,
+    VALUE count,
+    VALUE offset,
+    VALUE sequence,
+    VALUE condition,
+    VALUE relative_offset,
+    VALUE align,
+    VALUE expect,
+    VALUE null_offset,
+    VALUE byte_size) {
   struct cField_data *data;
   TypedData_Get_Struct(self, struct cField_data, &cField_type, data);
   if (RTEST(align)) {
@@ -3740,7 +3739,7 @@ static void define_cField(void) {
   cField = rb_define_class_under(cStructure, "Field", rb_cObject);
   rb_define_alloc_func(cField, cField_alloc);
   /**
-   * @overload initialize(name, type, length, count, offset, sequence, condition, relative_offset, align, expect, null_offset)
+   * @overload initialize(name, type, length, count, offset, sequence, condition, relative_offset, align, expect, null_offset, byte_size)
    *   @param name [Symbol, String, nil] the name of the field (or +nil+ for anonymous padding directives).
    *   @param type [Class, String, Proc] the type of the field, as a Class, or
    *     as a String or Proc that will be evaluated in the context of the
@@ -3774,9 +3773,10 @@ static void define_cField(void) {
    *     objects were not equal. Proc is evaluated in the context of the {Structure}
    *     instance and #__value will be set. Each repetition is validated.
    *   @param null_offset [nil, false, Integer] offset sentinel treated as absent.
+   *   @param byte_size [nil, Integer, String, Proc] bounded byte window size for reading/writing the field.
    *   @return [Field] new Field
    */
-  rb_define_method(cField, "initialize", cField_initialize, -1);
+  rb_define_method(cField, "initialize", cField_initialize, 12);
   DEFINE_FIELD_STATE_GETTER(name);
   DEFINE_FIELD_STATE_GETTER(type);
   DEFINE_FIELD_STATE_GETTER(length);
