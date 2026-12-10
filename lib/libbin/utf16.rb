@@ -25,7 +25,7 @@ module LibBin
         end
 
         # Return byte size of a fixed-length or NUL-terminated UTF-16 string.
-        def size(value = nil, previous_offset = 0, parent = nil, index = nil, length = nil)
+        def size(value = nil, previous_offset: 0, length: nil, parent: nil, index: nil)
           return 2 * validate_length(length) if length
 
           raise TypeError, "no implicit conversion of #{value.class} into String" unless value.is_a?(String)
@@ -33,11 +33,13 @@ module LibBin
         end
 
         # Return shape of a UTF-16 string field.
-        def shape(value = nil, previous_offset = 0, parent = nil, index = nil, kind = DataShape, length = nil)
+        def shape(value = nil, previous_offset: 0, kind: DataShape, length: nil, parent: nil, index: nil)
           previous_offset ||= 0
           kind ||= DataShape
           if length
-            return kind.new(previous_offset, previous_offset - 1 + 2 * validate_length(length))
+            total = 2 * validate_length(length)
+            return nil if total == 0
+            return kind.new(previous_offset, previous_offset - 1 + total)
           end
 
           raise TypeError, "no implicit conversion of #{value.class} into String" unless value.is_a?(String)
@@ -46,37 +48,41 @@ module LibBin
         end
 
         # Load a UTF-16 string from +input+ and return a UTF-8 +String+.
-        def load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
-          ibig = resolve_big(input_big)
-          raw, _terminated = read_raw(input, ibig, parent, length)
+        def load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
+          ibig = resolve_big(endian)
+          raw, _terminated = read_raw(input, ibig, parent, length, offset: offset, limit: limit)
           decode_raw(raw, ibig, !length.nil?)
         end
 
         # Encode +value+ as UTF-16 and write it to +output+.
-        def dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+        def dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
           raise TypeError, "no implicit conversion of #{value.class} into String" unless value.is_a?(String)
 
-          obig = resolve_big(output_big)
+          obig = resolve_big(endian)
           encoded = value.encode(encoding_for(obig)).b
-          if length
-            Str.dump(encoded, output, obig, parent, nil, 2 * validate_length(length))
+          endian_sym = obig ? :big : :little
+          if length == :eof
+            Str.dump(encoded, output, endian: endian_sym, length: encoded.bytesize, parent: parent, index: index)
+          elsif length
+            Str.dump(encoded, output, endian: endian_sym, length: 2 * validate_length(length), parent: parent, index: index)
           else
-            Str.dump(encoded + "\x00\x00".b, output, obig, parent)
+            Str.dump(encoded + "\x00\x00".b, output, endian: endian_sym, parent: parent, index: index)
           end
           nil
         end
 
         # Convert a UTF-16 string between endiannesses while copying from +input+ to +output+.
-        def convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
-          ibig = resolve_big(input_big)
-          obig = fixed_big.nil? ? (output_big.nil? ? !ibig : !!output_big) : fixed_big
+        def convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
+          ibig = resolve_big(input_endian)
+          obig = fixed_big.nil? ? (output_endian.nil? ? !ibig : LibBin.resolve_endian_big(output_endian)) : fixed_big
           raw, terminated = read_raw(input, ibig, parent, length)
           out_bytes = ibig == obig ? raw : swap_utf16_bytes(raw)
-          if length
-            Str.dump(out_bytes, output, obig, parent, nil, out_bytes.bytesize)
+          endian_sym = obig ? :big : :little
+          if length == :eof || length
+            Str.dump(out_bytes, output, endian: endian_sym, length: out_bytes.bytesize, parent: parent, index: index)
           else
             out_bytes = out_bytes + "\x00\x00".b if terminated
-            Str.dump(out_bytes, output, obig, parent)
+            Str.dump(out_bytes, output, endian: endian_sym, parent: parent, index: index)
           end
           decode_raw(raw, ibig, !length.nil?)
         end
@@ -89,27 +95,66 @@ module LibBin
           len
         end
 
-        def resolve_big(flag)
+        def resolve_big(endian)
           return fixed_big unless fixed_big.nil?
-          flag.nil? ? LibBin::default_big? : !!flag
+          LibBin.resolve_endian_big(endian)
         end
 
         def encoding_for(big)
           big ? Encoding::UTF_16BE : Encoding::UTF_16LE
         end
 
-        def read_raw(input, big, parent, length)
-          if length
+        def read_raw(input, _big, parent, length, offset: nil, limit: nil)
+          if length == :eof
+            return [Str.load(input, length: :eof, offset: offset, limit: limit, parent: parent), false]
+          elsif length
             len = validate_length(length)
-            return ["".b, false] if len == 0
-            return [Str.load(input, big, parent, nil, 2 * len), false]
+            if len == 0
+              Str.load(input, length: 0, offset: offset, limit: limit, parent: parent) if offset || limit
+              return ["".b, false]
+            end
+            return [Str.load(input, length: 2 * len, offset: offset, limit: limit, parent: parent), false]
           end
 
+          if input.is_a?(String) && parent.nil?
+            start = offset ? Integer(offset) : 0
+            raise ArgumentError, "offset must be non-negative: #{start}" if start < 0
+            total = input.bytesize
+            raise LibBin::EOFError, "offset #{start} past end of string (#{total} bytes)" if offset && start > total
+            avail = total - start
+            lim = limit ? Integer(limit) : nil
+            raise ArgumentError, "limit must be non-negative: #{lim}" if lim && lim < 0
+            max_bytes = lim ? [lim, avail].min : avail
+            raise ::EOFError, "end of file reached" if max_bytes == 0
+
+            pos = start
+            end_pos = start + max_bytes
+            buf = "".b
+            terminated = false
+            while pos < end_pos
+              if end_pos - pos < 2
+                raise LibBin::EOFError, "could not read enough data: got 1 needed 2"
+              end
+              b0 = input.getbyte(pos)
+              b1 = input.getbyte(pos + 1)
+              pos += 2
+              if b0 == 0 && b1 == 0
+                terminated = true
+                break
+              end
+              buf << b0 << b1
+            end
+            return [buf, terminated]
+          end
+
+          rem = limit ? Integer(limit) : nil
+          raise ArgumentError, "limit must be non-negative: #{rem}" if rem && rem < 0
+          first = true
           buf = "".b
           terminated = false
           loop do
             begin
-              chunk = Str.load(input, big, parent, nil, 2)
+              chunk = Str.load(input, length: 2, offset: first ? offset : nil, limit: rem, parent: parent)
             rescue LibBin::EOFError => e
               if e.message.start_with?("could not read enough data: got 0")
                 raise ::EOFError, "end of file reached" if buf.empty?
@@ -117,6 +162,8 @@ module LibBin
               end
               raise
             end
+            first = false
+            rem -= 2 if rem
             if chunk == "\x00\x00".b
               terminated = true
               break
@@ -177,6 +224,10 @@ module LibBin
     # @return self
     def self.utf16_be(field_name, length = nil, trim: true, **opts)
       self.field(field_name, trim ? UTF16_BE : UTF16_BERaw, length: length, **opts)
+    end
+
+    %w[UTF16 UTF16Raw UTF16_LE UTF16_LERaw UTF16_BE UTF16_BERaw].each do |cname|
+      LibBin.const_set(cname, const_get(cname)) unless LibBin.const_defined?(cname, false)
     end
 
   end

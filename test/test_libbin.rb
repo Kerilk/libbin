@@ -14,7 +14,8 @@ def new_stringio()
 end
 
 class LibBinTest < Minitest::Test
-  SUFFIX = { true => "be", false => "le" }
+  SUFFIX = { big: "be", little: "le" }
+  OTHER_ENDIAN = { big: :little, little: :big }
 
   def test_half
     c = Class::new(LibBin::Structure) do
@@ -22,9 +23,9 @@ class LibBinTest < Minitest::Test
       pghalf :b, length: 4
     end
 
-    [true, false].each { |big|
-      open_bin("half_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("half_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal( (1..4).to_a, s.a )
         assert_equal( (1..4).to_a, s.b )
         shape = s.__shape
@@ -32,14 +33,14 @@ class LibBinTest < Minitest::Test
         assert_equal( 0x08, shape.b.first)
         assert_equal( 0x0f, shape.b.last)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("half_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("half_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = c::convert(f, str, big, !big)
+          s = c::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -54,7 +55,7 @@ class LibBinTest < Minitest::Test
     end
 
     open_bin("half_le.bin") do |f|
-      s = c::load(f, true)
+      s = c::load(f, endian: :big)
       assert_equal( (1..4).to_a, s.a )
       assert_equal( (1..4).to_a, s.b )
       str = new_stringio
@@ -62,13 +63,13 @@ class LibBinTest < Minitest::Test
       assert_equal( 0x08, shape.b.size)
       assert_equal( 0x08, shape.b.first)
       assert_equal( 0x0f, shape.b.last)
-      c::dump(s, str, true)
+      c::dump(s, str, endian: :big)
       f.rewind
       str.rewind
       assert_equal(f.read, str.read)
       f.rewind
       str = new_stringio
-      c::convert(f, str, true, true)
+      c::convert(f, str, input_endian: :big, output_endian: :big)
       f.rewind
       str.rewind
       assert_equal(f.read, str.read)
@@ -82,17 +83,17 @@ class LibBinTest < Minitest::Test
     end
 
     open_bin("half_be.bin") do |f|
-      s = c::load(f, false)
+      s = c::load(f, endian: :little)
       assert_equal( (1..4).to_a, s.a )
       assert_equal( (1..4).to_a, s.b )
       str = new_stringio
-      c::dump(s, str, false)
+      c::dump(s, str, endian: :little)
       f.rewind
       str.rewind
       assert_equal(f.read, str.read)
       f.rewind
       str = new_stringio
-      c::convert(f, str, false, false)
+      c::convert(f, str, input_endian: :little, output_endian: :little)
       f.rewind
       str.rewind
       assert_equal(f.read, str.read)
@@ -108,23 +109,23 @@ class LibBinTest < Minitest::Test
       field :e, LibBin::Structure::Flt
     end
 
-    [true, false].each { |big|
-      open_bin("simple_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("simple_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal(1, s.a)
         assert_equal(0, s.b)
         assert_equal(2, s.c)
         assert_equal(3, s.d)
         assert_equal(4.0, s.e)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("simple_layout_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("simple_layout_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = c::convert(f, str, big, !big)
+          s = c::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -141,16 +142,16 @@ class LibBinTest < Minitest::Test
       float_le :e
     end
 
-    [true, false].each { |big|
+    [:big, :little].each { |endian|
       open_bin("simple_layout_le.bin") do |f|
-        s = c::load(f, big)
+        s = c::load(f, endian: endian)
         assert_equal(1, s.a)
         assert_equal(0, s.b)
         assert_equal(2, s.c)
         assert_equal(3, s.d)
         assert_equal(4.0, s.e)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
@@ -165,16 +166,16 @@ class LibBinTest < Minitest::Test
       float_be :e
     end
 
-    [true, false].each { |big|
+    [:big, :little].each { |endian|
       open_bin("simple_layout_be.bin") do |f|
-        s = c::load(f, big)
+        s = c::load(f, endian: endian)
         assert_equal(1, s.a)
         assert_equal(0, s.b)
         assert_equal(2, s.c)
         assert_equal(3, s.d)
         assert_equal(4.0, s.e)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
@@ -191,23 +192,23 @@ class LibBinTest < Minitest::Test
       float :e
     end
 
-    [true, false].each { |big|
-      open_bin("simple_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("simple_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal(1, s.a)
         assert_equal(0, s.b)
         assert_equal(2, s.c)
         assert_equal(3, s.d)
         assert_equal(4.0, s.e)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("simple_layout_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("simple_layout_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = c::convert(f, str, big, !big)
+          s = c::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -224,23 +225,23 @@ class LibBinTest < Minitest::Test
       float :e
     end
 
-    [true, false].each { |big|
-      open_bin("simple_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("simple_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal(1, s.a)
         assert_equal(0, s.b)
         assert_equal(2, s.c)
         assert_equal(3, s.d)
         assert_equal(4.0, s.e)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("simple_layout_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("simple_layout_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = c::convert(f, str, big, !big)
+          s = c::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -275,9 +276,9 @@ class LibBinTest < Minitest::Test
       int32 :d, offset: 4
     end
 
-    [true, false].each { |big|
-      open_bin("simple_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("simple_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal(0, s.b)
         assert_equal(3, s.d)
       end
@@ -290,9 +291,9 @@ class LibBinTest < Minitest::Test
       int32 :d, offset: 4, relative_offset: true
     end
 
-    [true, false].each { |big|
-      open_bin("simple_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("simple_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal(0, s.b)
         assert_equal(3, s.d)
       end
@@ -305,19 +306,19 @@ class LibBinTest < Minitest::Test
       int16 :data, count: 6, sequence: true, offset: 'offsets[__iterator]'
     end
 
-    [true, false].each { |big|
-      open_bin("sequence_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("sequence_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal((1..6).to_a, s.data)
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("sequence_layout_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("sequence_layout_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = c::convert(f, str, big, !big)
+          s = c::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -333,9 +334,9 @@ class LibBinTest < Minitest::Test
             condition: '__iterator % 2 == 0'
     end
 
-    [true, false].each { |big|
-      open_bin("sequence_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("sequence_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal([1, nil, 3, nil, 5, nil], s.data)
       end
     }
@@ -347,9 +348,9 @@ class LibBinTest < Minitest::Test
       int16 :data, count: 6, sequence: true, offset: 'offsets[__iterator]'
     end
 
-    [true, false].each { |big|
-      open_bin("sequence_null_layout_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("sequence_null_layout_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal([1, 2, nil, 4, 5, 6], s.data)
       end
     }
@@ -386,23 +387,23 @@ class LibBinTest < Minitest::Test
       int32 :data, length: 'header.count', offset: 'header.offset'
     end
 
-    [true, false].each { |big|
-      open_bin("offset_#{SUFFIX[big]}.bin") do |f|
-        s = b::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("offset_#{SUFFIX[endian]}.bin") do |f|
+        s = b::load(f, endian: endian)
         assert_equal(32, s.header.offset)
         assert_equal(4, s.header.count)
         (0..3).each { |i|
           assert_equal(i+1, s.data[i])
         }
         str = new_stringio
-        b::dump(s, str, big)
+        b::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("offset_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("offset_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = b::convert(f, str, big, !big)
+          s = b::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -422,23 +423,23 @@ class LibBinTest < Minitest::Test
       field :header, h
       field :body, d
     end
-    [true, false].each { |big|
-      open_bin("offset_#{SUFFIX[big]}.bin") do |f|
-        s = b::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("offset_#{SUFFIX[endian]}.bin") do |f|
+        s = b::load(f, endian: endian)
         assert_equal(32, s.header.offset)
         assert_equal(4, s.header.count)
         (0..3).each { |i|
           assert_equal(i+1, s.body.data[i])
         }
         str = new_stringio
-        b::dump(s, str, big)
+        b::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("offset_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("offset_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = b::convert(f, str, big, !big)
+          s = b::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -458,20 +459,20 @@ class LibBinTest < Minitest::Test
       field :b, pgh, length: lambda { 4 }
     end
 
-    [true, false].each { |big|
-      open_bin("half_#{SUFFIX[big]}.bin") do |f|
-        s = c::load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("half_#{SUFFIX[endian]}.bin") do |f|
+        s = c::load(f, endian: endian)
         assert_equal( (1..4).to_a, s.a.collect(&:f) )
         assert_equal( (1..4).to_a, s.b.collect(&:f) )
         str = new_stringio
-        c::dump(s, str, big)
+        c::dump(s, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("half_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("half_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          s = c::convert(f, str, big, !big)
+          s = c::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -492,9 +493,9 @@ class LibBinTest < Minitest::Test
       field :header, h
       field :body, b
     end
-    [false, true].each { |big|
-      open_bin("test_size_#{SUFFIX[big]}.bin") do |f|
-        str = s::load(f, big)
+    [:little, :big].each { |endian|
+      open_bin("test_size_#{SUFFIX[endian]}.bin") do |f|
+        str = s::load(f, endian: endian)
         assert_equal(1, str.body.datum1)
         assert_equal(2, str.body.datum2)
         assert_equal(0x22, str.__size)
@@ -586,15 +587,15 @@ class LibBinTest < Minitest::Test
       field :body, b
     end
     silence_output do
-      [false, true].each { |big|
-        open_bin("test_size_#{SUFFIX[big]}.bin") do |f|
+      [:little, :big].each { |endian|
+        open_bin("test_size_#{SUFFIX[endian]}.bin") do |f|
           assert_raises {
-            s::load(f, big)
+            s::load(f, endian: endian)
           }
           str = new_stringio
           f.rewind
           assert_raises {
-            s::convert(f, str, big, !big)
+            s::convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           }
         end
       }
@@ -615,9 +616,9 @@ class LibBinTest < Minitest::Test
       field :body, b
     end
     silence_output do
-      [false, true].each { |big|
-        open_bin("test_size_#{SUFFIX[big]}.bin") do |f|
-          struct = s::load(f, big)
+      [:little, :big].each { |endian|
+        open_bin("test_size_#{SUFFIX[endian]}.bin") do |f|
+          struct = s::load(f, endian: endian)
           struct.body.datum2 = nil
           str = new_stringio
           assert_raises {
@@ -629,18 +630,18 @@ class LibBinTest < Minitest::Test
   end
 
   def bone_index_translate_helper(bitt)
-    [false, true].each { |big|
-      open_bin("bone_index_translate_table_#{SUFFIX[big]}.bin") do |f|
-        t = bitt.load(f, big)
+    [:little, :big].each { |endian|
+      open_bin("bone_index_translate_table_#{SUFFIX[endian]}.bin") do |f|
+        t = bitt.load(f, endian: endian)
         str = new_stringio
-        bitt.dump(t, str, big)
+        bitt.dump(t, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("bone_index_translate_table_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("bone_index_translate_table_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          t = bitt.convert(f, str, big, !big)
+          t = bitt.convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -663,22 +664,24 @@ class LibBinTest < Minitest::Test
     bitt = Class::new(LibBin::Structure) do
       int16 :offsets, length: 16
 
-      def __size(position = 0, parent = nil, index = nil)
+      def __size(previous_offset: 0, parent: nil, index: nil)
         sz = super()
         if @second_levels
           @second_levels.each { |e|
-            sz += e.__size(position, parent, index)
+            sz += e.__size(previous_offset: previous_offset, parent: parent, index: index)
           }
         end
         if @third_levels
           @third_levels.each { |e|
-            sz += e.__size(position, parent, index)
+            sz += e.__size(previous_offset: previous_offset, parent: parent, index: index)
           }
         end
         sz
       end
 
-      def __convert(input, output, input_big, output_big, parent, index, level = 1)
+      def __convert(input, output, input_endian: nil, output_endian: nil, parent: nil, index: nil, level: 1)
+        input_big = LibBin.resolve_endian_big(input_endian)
+        output_big = output_endian.nil? ? !input_big : LibBin.resolve_endian_big(output_endian)
         __set_convert_state(input, output, input_big, output_big, parent, index)
         __convert_fields
         if level == 1
@@ -686,7 +689,7 @@ class LibBinTest < Minitest::Test
           @offsets.each { |o|
             if o != -1
               t = self.class::new
-              t.__convert(input, output, input_big, output_big, self, nil, level+1)
+              t.__convert(input, output, input_endian: input_endian, output_endian: output_endian, parent: self, index: nil, level: level+1)
               @second_levels.push t
             end
           }
@@ -695,7 +698,7 @@ class LibBinTest < Minitest::Test
             l.offsets.each { |o|
               if o != -1
                 t = self.class::new
-                t.__convert(input, output, input_big, output_big, self, nil, level+2)
+                t.__convert(input, output, input_endian: input_endian, output_endian: output_endian, parent: self, index: nil, level: level+2)
                 @third_levels.push t
               end
             }
@@ -708,7 +711,8 @@ class LibBinTest < Minitest::Test
         self
       end
 
-      def __load(input, input_big, parent, index, level = 1)
+      def __load(input, endian: nil, parent: nil, index: nil, level: 1)
+        input_big = LibBin.resolve_endian_big(endian)
         __set_load_state(input, input_big, parent, index)
         __load_fields
         if level == 1
@@ -716,7 +720,7 @@ class LibBinTest < Minitest::Test
           @offsets.each { |o|
             if o != -1
               t = self.class::new
-              t.__load(input, input_big, self, nil, level+1)
+              t.__load(input, endian: endian, parent: self, index: nil, level: level+1)
               @second_levels.push t
             end
           }
@@ -725,7 +729,7 @@ class LibBinTest < Minitest::Test
             l.offsets.each { |o|
               if o != -1
                 t = self.class::new
-                t.__load(input, input_big, self, nil, level+2)
+                t.__load(input, endian: endian, parent: self, index: nil, level: level+2)
                 @third_levels.push t
               end
             }
@@ -738,17 +742,18 @@ class LibBinTest < Minitest::Test
         self
       end
 
-      def __dump(output, output_big, parent, index, level = 1)
+      def __dump(output, endian: nil, parent: nil, index: nil, level: 1)
+        output_big = LibBin.resolve_endian_big(endian)
         __set_dump_state(output, output_big, parent, index)
         __dump_fields
         if @second_levels
           @second_levels.each { |e|
-            e.__dump(output, output_big, self, nil, level+1)
+            e.__dump(output, endian: endian, parent: self, index: nil, level: level+1)
           }
         end
         if @third_levels
           @third_levels.each { |e|
-            e.__dump(output, output_big, self, nil, level+2)
+            e.__dump(output, endian: endian, parent: self, index: nil, level: level+2)
           }
         end
         __unset_dump_state
@@ -760,9 +765,9 @@ class LibBinTest < Minitest::Test
   end
 
   def enum_helper(enums)
-    [false, true].each { |big|
-      open_bin("enum_#{SUFFIX[big]}.bin") do |f|
-        e = enums.load(f, big)
+    [:little, :big].each { |endian|
+      open_bin("enum_#{SUFFIX[endian]}.bin") do |f|
+        e = enums.load(f, endian: endian)
         assert_equal([:ONE, :TWO, 3, :FOUR, :FIVE, :SIX, :SEVEN], e.short)
         assert_equal(:EIGHT, e.short2)
         assert_equal([:ONE, :TWO], e.def)
@@ -770,14 +775,14 @@ class LibBinTest < Minitest::Test
         assert_equal(:ONE, e.short_big)
         assert_equal(:ONE, e.short_little)
         str = new_stringio
-        enums.dump(e, str, big)
+        enums.dump(e, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("enum_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("enum_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          enums.convert(f, str, big, !big)
+          enums.convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end
@@ -787,34 +792,34 @@ class LibBinTest < Minitest::Test
 
   def test_enum
     enums = Class::new(LibBin::Structure) do
-      enum :short, {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}, size: 16, length: 7
-      enum :short2, {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}, size: 16
-      enum :def, {ONE: 1, TWO: 2}, length: 2
-      enum :byte, {ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8 }, size: 8, length: 8
-      enum :short_big, {ONE: 1}, size: 16, big: true
-      enum :short_little, {ONE: 1}, size: 16, big: false
+      enum :short, :int16, {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}, length: 7
+      enum :short2, :int16, {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
+      enum :def, :int32, {ONE: 1, TWO: 2}, length: 2
+      enum :byte, :int8, {ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}, length: 8
+      enum :short_big, :int16_be, {ONE: 1}
+      enum :short_little, :int16_le, {ONE: 1}
     end
 
     enum_helper(enums)
   end
 
   def test_enum2
-    e1 = Class::new(LibBin::Structure::Enum) do |c|
+    e1 = Class::new(LibBin::Enum) do |c|
       c.type = LibBin::Structure::Int16
       c.map = {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
     end
-    e2 = Class::new(LibBin::Structure::Enum) do
-      set_map({ONE: 1, TWO: 2})
+    e2 = Class::new(LibBin::Enum) do
+      self.map = {ONE: 1, TWO: 2}
     end
-    e3 = Class::new(LibBin::Structure::Enum) do
-      set_type_size 8
-      set_map({ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8})
+    e3 = Class::new(LibBin::Enum) do
+      self.type = :int8
+      self.map = {ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
     end
-    e4 = Class::new(LibBin::Structure::Enum) do |c|
+    e4 = Class::new(LibBin::Enum) do |c|
       c.type = LibBin::Structure::Int16_BE
       c.map = {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
     end
-    e5 = Class::new(LibBin::Structure::Enum) do |c|
+    e5 = Class::new(LibBin::Enum) do |c|
       c.type = LibBin::Structure::Int16_LE
       c.map = {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
     end
@@ -846,10 +851,10 @@ class LibBinTest < Minitest::Test
     str_be.write vals.pack("S>3L>3L>1L<1")
     str_le.rewind
     str_be.rewind
-    files = { false => str_le, true => str_be }
-    [false, true].each { |big|
-      f = files[big]
-      b = bitfields.load(f, big)
+    files = { little: str_le, big: str_be }
+    [:little, :big].each { |endian|
+      f = files[endian]
+      b = bitfields.load(f, endian: endian)
       assert_equal(2, b.b1[0].a)
       assert_equal(3, b.b1[0].b)
       assert_equal(75, b.b1[0].c)
@@ -865,14 +870,14 @@ class LibBinTest < Minitest::Test
       assert_equal(0x012345, b.b5.a)
       assert_equal(0x012345, b.b6.a)
       str = new_stringio
-      bitfields.dump(b, str, big)
+      bitfields.dump(b, str, endian: endian)
       f.rewind
       str.rewind
       assert_equal(f.read, str.read)
-      g = files[!big]
+      g = files[OTHER_ENDIAN[endian]]
       str = new_stringio
       f.rewind
-      bitfields.convert(f, str, big, !big)
+      bitfields.convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
       str.rewind
       assert_equal(g.read, str.read)
       f.rewind
@@ -882,39 +887,39 @@ class LibBinTest < Minitest::Test
 
   def test_bitfield
     bitfields = Class::new(LibBin::Structure) do
-      bitfield :b1, { a: 2, b: 3, c: 11 }, size: 16, length: 2
-      bitfield :b2, { a: 2, b: 3, c: 11 }, size: 16, signed: true
-      bitfield :b3, { a: 24 }, signed: true, length: 2
-      bitfield :b4, { a: 24 }
-      bitfield :b5, { a: 24 }, big: true
-      bitfield :b6, { a: 24 }, big: false
+      bitfield :b1, :uint16, { a: 2, b: 3, c: 11 }, length: 2
+      bitfield :b2, :int16, { a: 2, b: 3, c: 11 }
+      bitfield :b3, :int32, { a: 24 }, length: 2
+      bitfield :b4, :uint32, { a: 24 }
+      bitfield :b5, :uint32_be, { a: 24 }
+      bitfield :b6, :uint32_le, { a: 24 }
     end
     bitfield_helper bitfields
   end
 
   def test_bitfield2
-    b1 = Class::new(LibBin::Structure::Bitfield) do |c|
+    b1 = Class::new(LibBin::Bitfield) do |c|
       c.type = LibBin::Structure::UInt16
       c.map = { a: 2, b: 3, c: 11 }
     end
-    b2 = Class::new(LibBin::Structure::Bitfield) do
-      set_type_size 16, true
-      set_map({ a: 2, b: 3, c: 11 })
+    b2 = Class::new(LibBin::Bitfield) do
+      self.type = :int16
+      self.map = { a: 2, b: 3, c: 11 }
     end
-    b3 = Class::new(LibBin::Structure::Bitfield) do
-      set_type LibBin::Structure::Int32
-      set_map({ a: 24 })
+    b3 = Class::new(LibBin::Bitfield) do
+      self.type = LibBin::Structure::Int32
+      self.map = { a: 24 }
     end
-    b4 = Class::new(LibBin::Structure::Bitfield) do
-      set_map({ a: 24 })
+    b4 = Class::new(LibBin::Bitfield) do
+      self.map = { a: 24 }
     end
-    b5 = Class::new(LibBin::Structure::Bitfield) do
-      set_type LibBin::Structure::Int32_BE
-      set_map({ a: 24 })
+    b5 = Class::new(LibBin::Bitfield) do
+      self.type = LibBin::Structure::Int32_BE
+      self.map = { a: 24 }
     end
-    b6 = Class::new(LibBin::Structure::Bitfield) do
-      set_type LibBin::Structure::Int32_LE
-      set_map({ a: 24 })
+    b6 = Class::new(LibBin::Bitfield) do
+      self.type = LibBin::Structure::Int32_LE
+      self.map = { a: 24 }
     end
     bitfields = Class::new(LibBin::Structure) do
       field :b1, b1, length: 2
@@ -950,24 +955,24 @@ class LibBinTest < Minitest::Test
     str_be.write vals.pack("S>2L>S>4L>")
     str_le.rewind
     str_be.rewind
-    files = { false => str_le, true => str_be }
-    [false, true].each { |big|
-      f = files[big]
-      al = a3.load(f, big)
+    files = { little: str_le, big: str_be }
+    [:little, :big].each { |endian|
+      f = files[endian]
+      al = a3.load(f, endian: endian)
       assert_equal(1, al.a.a)
       assert_equal(2, al.a.b)
       assert_equal(3, al.b)
       assert_equal(4, al.c.a)
       assert_equal(5, al.c.b)
       str = new_stringio
-      a3.dump(al, str, big)
+      a3.dump(al, str, endian: endian)
       f.rewind
       str.rewind
       assert_equal(f.read, str.read)
-      g = files[!big]
+      g = files[OTHER_ENDIAN[endian]]
       str = new_stringio
       f.rewind
-      a3.convert(f, str, big, !big)
+      a3.convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
       str.rewind
       assert_equal(g.read, str.read)
       f.rewind
@@ -991,7 +996,7 @@ class LibBinTest < Minitest::Test
 
     # offsets[0] is 0xbf800000 (-1.0f, > LONG_MAX on 64-bit Windows); offsets[1] is 10
     raw = [0, 0x55, 0xbf800000, 10, 0x1234].pack("CCV2v")
-    s = c::load(StringIO.new(raw), false)
+    s = c::load(StringIO.new(raw), endian: :little)
     assert_equal(0, s.flag)
     assert_nil(s.skipped_static)
     assert_nil(s.skipped_aligned)
@@ -999,23 +1004,23 @@ class LibBinTest < Minitest::Test
     assert_equal([nil, 0x1234], s.items)
 
     out = new_stringio
-    c::dump(s, out, false)
+    c::dump(s, out, endian: :little)
     assert_equal(raw, out.string)
   end
 
   def test_example
-    [true, false].each { |big|
-      open_bin("motion_#{SUFFIX[big]}.bin") do |f|
-        mot = MOT2File.load(f, big)
+    [:big, :little].each { |endian|
+      open_bin("motion_#{SUFFIX[endian]}.bin") do |f|
+        mot = MOT2File.load(f, endian: endian)
         str = new_stringio
-        MOT2File.dump(mot, str, big)
+        MOT2File.dump(mot, str, endian: endian)
         f.rewind
         str.rewind
         assert_equal(f.read, str.read)
-        open_bin("motion_#{SUFFIX[!big]}.bin") do |g|
+        open_bin("motion_#{SUFFIX[OTHER_ENDIAN[endian]]}.bin") do |g|
           str = new_stringio
           f.rewind
-          mot = MOT2File.convert(f, str, big, !big)
+          mot = MOT2File.convert(f, str, input_endian: endian, output_endian: OTHER_ENDIAN[endian])
           str.rewind
           assert_equal(g.read, str.read)
         end

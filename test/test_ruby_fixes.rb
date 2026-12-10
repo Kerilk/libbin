@@ -2,13 +2,13 @@ require_relative 'helper'
 
 class LibBinRubyFixesTest < Minitest::Test
   def test_bitfield_remainder_setter
-    partial = Class.new(LibBin::Structure::Bitfield) do
-      set_type_size 32, false
-      set_map({ a: 8, b: 16 })
+    partial = Class.new(LibBin::Bitfield) do
+      self.type = :uint32
+      self.map = { a: 8, b: 16 }
     end
-    full = Class.new(LibBin::Structure::Bitfield) do
-      set_type_size 16, false
-      set_map({ a: 4, b: 12 })
+    full = Class.new(LibBin::Bitfield) do
+      self.type = :uint16
+      self.map = { a: 4, b: 12 }
     end
 
     p_bf = partial.new
@@ -24,13 +24,13 @@ class LibBinRubyFixesTest < Minitest::Test
 
   def test_signed_bitfield_mutation_and_dump_round_trip
     klass = Class.new(LibBin::Structure) do
-      bitfield :full16, { a: 2, b: 3, c: 11 }, size: 16, signed: true
-      bitfield :part32, { a: 24 }, size: 32, signed: true
+      bitfield :full16, :int16, { a: 2, b: 3, c: 11 }
+      bitfield :part32, :int32, { a: 24 }
     end
 
     # Raw input has MSB set on both fields (negative signed integers)
     raw = [0b10001001011_011_11, 0xff812345].pack("S<L<")
-    s = klass.load(StringIO.new(raw), false)
+    s = klass.load(StringIO.new(raw), endian: :little)
     assert_equal(0, s.full16.__remainder)
     assert_equal(0xff000000, s.part32.__remainder)
 
@@ -42,8 +42,8 @@ class LibBinRubyFixesTest < Minitest::Test
     s.part32.__remainder = 0x12000000
 
     out = StringIO.new.binmode
-    klass.dump(s, out, false)
-    s2 = klass.load(StringIO.new(out.string), false)
+    klass.dump(s, out, endian: :little)
+    s2 = klass.load(StringIO.new(out.string), endian: :little)
     assert_equal(1, s2.full16.a)
     assert_equal(1, s2.full16.b)
     assert_equal(1, s2.full16.c)
@@ -54,8 +54,8 @@ class LibBinRubyFixesTest < Minitest::Test
     s2.full16.c = -1
     s2.part32.__remainder = 0xfe000000
     out2 = StringIO.new.binmode
-    klass.dump(s2, out2, false)
-    s3 = klass.load(StringIO.new(out2.string), false)
+    klass.dump(s2, out2, endian: :little)
+    s3 = klass.load(StringIO.new(out2.string), endian: :little)
     assert_equal(-1, s3.full16.c)
     assert_equal(0xfe000000, s3.part32.__remainder)
   end
@@ -82,10 +82,10 @@ class LibBinRubyFixesTest < Minitest::Test
         Class.new(LibBin::Structure) { field :a, LibBin::Structure::UInt32, align: bad }
       end
       assert_raises(RuntimeError) do
-        Class.new(LibBin::Structure) { enum :e, { A: 1 }, align: bad }
+        Class.new(LibBin::Structure) { enum :e, :uint32, { A: 1 }, align: bad }
       end
       assert_raises(RuntimeError) do
-        Class.new(LibBin::Structure) { bitfield :b, { a: 4 }, align: bad }
+        Class.new(LibBin::Structure) { bitfield :b, :uint32, { a: 4 }, align: bad }
       end
     end
   end
@@ -103,30 +103,30 @@ class LibBinRubyFixesTest < Minitest::Test
     assert_equal([:version, :flags, :payload], child.fields.map(&:name))
 
     raw = [2, 7, 0x12345678].pack("vvV")
-    obj = child.load(StringIO.new(raw), false)
+    obj = child.load(StringIO.new(raw), endian: :little)
     assert_equal(2, obj.version)
     assert_equal(7, obj.flags)
     assert_equal(0x12345678, obj.payload)
 
     out = StringIO.new.binmode
-    child.dump(obj, out, false)
+    child.dump(obj, out, endian: :little)
     assert_equal(raw, out.string)
   end
 
   def test_enum_and_bitfield_defaults_and_invalid_size
-    e = Class.new(LibBin::Structure::Enum)
-    assert_equal(LibBin::Structure::Int32, e.type)
+    e = Class.new(LibBin::Enum)
+    assert_equal(LibBin::Int32, e.type)
     assert_equal(true, e.signed)
 
-    b = Class.new(LibBin::Structure::Bitfield)
-    assert_equal(LibBin::Structure::UInt32, b.type)
+    b = Class.new(LibBin::Bitfield)
+    assert_equal(LibBin::UInt32, b.type)
     assert_equal(false, b.signed)
 
-    err_e = assert_raises(RuntimeError) { e.set_type_size(24) }
-    assert_match(/unsupported enum type/, err_e.message)
+    err_e = assert_raises(ArgumentError) { e.type = :uint24 }
+    assert_match(/unknown LibBin type symbol|unsupported enum type/, err_e.message)
 
-    err_b = assert_raises(RuntimeError) { b.set_type_size(24) }
-    assert_match(/unsupported bitfield type/, err_b.message)
+    err_b = assert_raises(ArgumentError) { b.type = :uint24 }
+    assert_match(/unknown LibBin type symbol|unsupported bitfield type/, err_b.message)
   end
 
   def test_data_shape_respond_to_missing
@@ -135,7 +135,7 @@ class LibBinRubyFixesTest < Minitest::Test
       uint16 :b, condition: proc { false }
     end
 
-    s = klass.load(StringIO.new([42].pack("v")), false)
+    s = klass.load(StringIO.new([42].pack("v")), endian: :little)
     shape = s.__shape
     assert(shape.respond_to?(:a))
     assert(shape.respond_to?(:b))
@@ -151,15 +151,15 @@ class LibBinRubyFixesTest < Minitest::Test
 
     arr = 3.times.map { |i| e = elem.new; e.x = i; e.y = i + 1; e }
     assert_equal(4, elem.size(arr[0]))
-    assert_equal(12, elem.size(arr, 0, nil, nil, arr.length))
-    assert_equal(8, elem.size(arr, 16, nil, nil, 2))
-    assert_equal(0, elem.size([], 0, nil, nil, 0))
+    assert_equal(12, elem.size(arr, previous_offset: 0, length: arr.length))
+    assert_equal(8, elem.size(arr, previous_offset: 16, length: 2))
+    assert_equal(0, elem.size([], previous_offset: 0, length: 0))
   end
 
   def test_bitfield_custom_accessor_fallback
-    klass = Class.new(LibBin::Structure::Bitfield) do
-      set_type_size 16, false
-      set_map({ a: 8, b: 8 })
+    klass = Class.new(LibBin::Bitfield) do
+      self.type = :uint16
+      self.map = { a: 8, b: 8 }
       remove_method :a=, :b
       define_method(:a=) do |v|
         @a = v * 2
@@ -169,11 +169,11 @@ class LibBinRubyFixesTest < Minitest::Test
       end
     end
 
-    bf = klass.load([0x0503].pack("v"), false)
+    bf = klass.load([0x0503].pack("v"), endian: :little)
     assert_equal(6, bf.a)
     assert_equal(6, bf.b)
     out = "".b
-    klass.dump(bf, out, false)
+    klass.dump(bf, out, endian: :little)
     assert_equal([0x0606].pack("v"), out)
   end
 end

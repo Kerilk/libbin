@@ -73,7 +73,7 @@ class LibBinCSafetyTest < Minitest::Test
     io = frozen_io.new(raw_be)
     out = StringIO.new.binmode
 
-    s = klass.convert(io, out, true, false)
+    s = klass.convert(io, out, input_endian: :big, output_endian: :little)
     assert_equal(0x01020304, s.a)
     assert_equal([0x0506, 0x0708], s.b)
     assert_equal([0x01020304, 0x0506, 0x0708].pack("Vvv"), out.string)
@@ -97,10 +97,10 @@ class LibBinCSafetyTest < Minitest::Test
 
     silence_output do
       [neg_len, neg_cnt, neg_str].each do |k|
-        assert_raises(ArgumentError) { k.load(StringIO.new([-1].pack("l<")), false) }
+        assert_raises(ArgumentError) { k.load(StringIO.new([-1].pack("l<")), endian: :little) }
       end
-      assert_raises(ArgumentError) { LibBin::Structure::UInt16.size(nil, 0, nil, nil, -1) }
-      assert_raises(ArgumentError) { LibBin::Structure::UInt16.shape(nil, 0, nil, nil, LibBin::DataShape, -1) }
+      assert_raises(ArgumentError) { LibBin::Structure::UInt16.size(nil, length: -1) }
+      assert_raises(ArgumentError) { LibBin::Structure::UInt16.shape(nil, kind: LibBin::DataShape, length: -1) }
     end
   end
 
@@ -117,7 +117,7 @@ class LibBinCSafetyTest < Minitest::Test
 
     silence_output do
       io = StringIO.new([0xdeadbeef, 0].pack("V2"))
-      assert_raises(RuntimeError) { obj.__load(io, false) }
+      assert_raises(RuntimeError) { obj.__load(io, endian: :little) }
     end
     assert_nil(obj.__input)
     assert_nil(obj.__parent)
@@ -127,7 +127,7 @@ class LibBinCSafetyTest < Minitest::Test
     silence_output do
       obj.magic = 0xdeadbeef
       out = StringIO.new.binmode
-      assert_raises(RuntimeError) { obj.__dump(out, false) }
+      assert_raises(RuntimeError) { obj.__dump(out, endian: :little) }
     end
     assert_nil(obj.__output)
     assert_nil(obj.__iterator)
@@ -145,7 +145,7 @@ class LibBinCSafetyTest < Minitest::Test
     end
 
     raw = [1, 10, 20, 30, 40, 2].pack("VvvvvV")
-    s = container.load(StringIO.new(raw), false)
+    s = container.load(StringIO.new(raw), endian: :little)
     shape = s.__shape
 
     assert_equal(16, shape.size)
@@ -166,20 +166,20 @@ class LibBinCSafetyTest < Minitest::Test
       uint16 :vals, count: 'n'
     end
 
-    s = klass.load(StringIO.new([3, 10, 20, 30].pack("Cvvv")), false)
+    s = klass.load(StringIO.new([3, 10, 20, 30].pack("Cvvv")), endian: :little)
     assert_equal([10, 20, 30], s.vals)
 
     # Shrinking n should dump and shape only n elements
     s.n = 2
     out = StringIO.new.binmode
-    klass.dump(s, out, false)
+    klass.dump(s, out, endian: :little)
     assert_equal([2, 10, 20].pack("Cvv"), out.string)
     assert_equal(5, s.__size)
 
     # Growing n past vals.length should raise ArgumentError
     s.n = 5
     silence_output do
-      assert_raises(ArgumentError) { klass.dump(s, StringIO.new.binmode, false) }
+      assert_raises(ArgumentError) { klass.dump(s, StringIO.new.binmode, endian: :little) }
       assert_raises(ArgumentError) { s.__shape }
     end
   end
@@ -194,7 +194,7 @@ class LibBinCSafetyTest < Minitest::Test
     end
 
     raw = [2, 3, 99, 10, 20, 30, 40, 50].pack("C*")
-    s = parent.load(StringIO.new(raw), false)
+    s = parent.load(StringIO.new(raw), endian: :little)
     assert_equal([2, 3, 99], s.counts)
     assert_equal([10, 20, 30, 40, 50], s.child.vals)
   end
@@ -251,7 +251,7 @@ class LibBinCSafetyTest < Minitest::Test
     #        2 pad bytes (13..14), at_offset=99 (at offset 15)
     raw = [2, 3, 15, 1, 1, 1, 10, 20, 30, 40, 50].pack("C*") +
           [0x1234].pack("v") + "\x00\x00".b + [99].pack("C")
-    s = klass.load(StringIO.new(raw, "rb"), false)
+    s = klass.load(StringIO.new(raw, "rb"), endian: :little)
 
     assert_equal(2, s.count)
     assert_equal(3, s.length)
@@ -262,7 +262,7 @@ class LibBinCSafetyTest < Minitest::Test
     assert_equal(99, s.at_offset)
 
     out = StringIO.new("".b, "wb")
-    klass.dump(s, out, false)
+    klass.dump(s, out, endian: :little)
     assert_equal(raw, out.string)
   end
 end

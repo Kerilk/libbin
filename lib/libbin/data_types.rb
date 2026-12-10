@@ -167,65 +167,66 @@ module LibBin
     #       #   @scope class
     #       #   Returns the alignment of {$1}.
     #       #   @return [Integer] the byte boundary to align the type to.
-    #       # @method shape(value = nil, offset = 0, parent = nil, index = nil, kind = DataShape, length = nil)
+    #       # @method shape(value = nil, previous_offset: 0, kind: DataShape, length: nil, parent: nil, index: nil)
     #       #   @scope class
     #       #   Returns the shape of a field of type {$1}
     #       #   @param value [Object] ignored.
-    #       #   @param offset [Integer] start of the shape.
+    #       #   @param previous_offset [Integer] start of the shape.
+    #       #   @param kind [Class] shape class. Will be instantiated through
+    #       #     new with the +previous_offset+ and <tt>previous_offset + sizeof($3) * length - 1</tt>.
+    #       #   @param length [Integer] if given, the length of the vector. Else
+    #       #     the length is considered to be 1.
     #       #   @param parent [Structure] ignored.
     #       #   @param index [Integer] ignored.
-    #       #   @param kind [Class] shape class. Will be instantiated through
-    #       #     new with the +offset+ and <tt>offset + sizeof($3) * length - 1</tt>.
-    #       #   @param length [Integer] if given the length of the vector. Else
-    #       #     the length is considered to be 1.
     #       #   @return [kind] a new instance of +kind+
-    #       # @method size(value = nil, offset = 0, parent = nil, index = nil, length = nil)
+    #       # @method size(value = nil, previous_offset: 0, length: nil, parent: nil, index: nil)
     #       #   @scope class
     #       #   Returns the size of a field of type {$1}.
     #       #   @param value [Object] ignored.
-    #       #   @param offset [Integer] ignored.
+    #       #   @param previous_offset [Integer] ignored.
+    #       #   @param length [Integer] if given, the length of the vector. Else
+    #       #     the length is considered to be 1.
     #       #   @param parent [Structure] ignored.
     #       #   @param index [Integer] ignored.
-    #       #   @param length [Integer] if given the length of the vector. Else
-    #       #     the length is considered to be 1.
     #       #   @return [Integer] the type <tt>sizeof($3) * length</tt>.
-    #       # @method load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+    #       # @method load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
     #       #   @scope class
     #       #   Load a field of type {$1} from +input+, and return it.
-    #       #   @param input [IO] the stream to load the field from.
-    #       #   @param input_big [Boolean] the endianness of +input+
-    #       #   @param parent [Structure] ignored.
+    #       #   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to load from.
+    #       #   @param endian [:little, :big, nil] the endianness of +input+ (defaults to {LibBin.default_endian}).
+    #       #   @param length [Integer, :eof, nil] vector element count, +:eof+, or +nil+ for scalar.
+    #       #   @param offset [Integer, nil] optional byte offset to seek/slice before loading.
+    #       #   @param limit [Integer, nil] optional hard byte limit enforced for the read.
+    #       #   @param parent [Structure] optional parent context.
     #       #   @param index [Integer] ignored.
-    #       #   @param length [Integer] if given the length of the vector. Else
-    #       #     the length is considered to be 1.
     #       #   @return [Numeric, Array<Numeric>] the Ruby representation of the
     #       #     type, or the Array representation of the vector if +length+
     #       #     was specified
-    #       # @method dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+    #       # @method dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
     #       #   @scope class
     #       #   Dump a field of class {$1} to +output+.
     #       #   @param value [Numeric, Array<Numeric>] the Ruby representation
     #       #     of the type, or the Array representation of the vector if
     #       #     +length+ is specified.
-    #       #   @param output [IO] the stream to dump the field to.
-    #       #   @param output_big [Boolean] the endianness of +output+.
-    #       #   @param parent [Structure] ignored.
-    #       #   @param index [Integer] ignored.
-    #       #   @param length [Integer] if given the length of the vector. Else
+    #       #   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to dump to.
+    #       #   @param endian [:little, :big, nil] the endianness of +output+ (defaults to {LibBin.default_endian}).
+    #       #   @param length [Integer, nil] if given, the length of the vector. Else
     #       #     the length is considered to be 1.
+    #       #   @param parent [Structure] optional parent context.
+    #       #   @param index [Integer] ignored.
     #       #   @return [nil]
-    #       # @method convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
+    #       # @method convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
     #       #   @scope class
     #       #   Convert a field of class {$1} by loading it from +input+ and
     #       #   dumping it to +output+. Returns the loaded field.
-    #       #   @param input [IO] the stream to load the field from.
-    #       #   @param output [IO] the stream to dump the field to.
-    #       #   @param input_big [Boolean] the endianness of +input+
-    #       #   @param output_big [Boolean] the endianness of +output+.
-    #       #   @param parent [Structure] ignored.
-    #       #   @param index [Integer] ignored.
-    #       #   @param length [Integer] if given the length of the vector. Else
+    #       #   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to load from.
+    #       #   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to dump to.
+    #       #   @param input_endian [:little, :big, nil] the endianness of +input+.
+    #       #   @param output_endian [:little, :big, nil] the endianness of +output+ (defaults to opposite of input).
+    #       #   @param length [Integer, :eof, nil] if given, the length of the vector. Else
     #       #     the length is considered to be 1.
+    #       #   @param parent [Structure] optional parent context.
+    #       #   @param index [Integer] ignored.
     #       #   @return [Numeric, Array<Numeric>] the Ruby representation of the
     #       #     type, or the Array representation of the vector if +length+
     #       #     was specified
@@ -237,6 +238,7 @@ module LibBin
     #
     def self.define_scalar_constructor(klassname, name, _mapped_type, _description)
       klass = const_get(klassname)
+      LibBin.const_set(klassname, klass) unless LibBin.const_defined?(klassname, false)
       define_singleton_method(name) do |field_name, **opts|
         self.field(field_name, klass, **opts)
       end
@@ -337,6 +339,10 @@ module LibBin
 
     class << self
       alias pad_to align_to
+    end
+
+    %w[Str ZStr Skip AlignTo].each do |cname|
+      LibBin.const_set(cname, const_get(cname)) unless LibBin.const_defined?(cname, false)
     end
 
   end

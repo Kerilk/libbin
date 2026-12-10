@@ -63,8 +63,8 @@ class LibBinHygieneTest < Minitest::Test
     assert_equal(:leaves, CompactContainer.fields[2].name)
 
     buf = "".b
-    CompactContainer.dump(structs[42], buf, false)
-    reloaded = CompactContainer.load(buf, false)
+    CompactContainer.dump(structs[42], buf, endian: :little)
+    reloaded = CompactContainer.load(buf, endian: :little)
     assert_equal(2, reloaded.count)
     assert_equal(420, reloaded.leaves[0].a)
     assert_in_delta(21.5, reloaded.leaves[1].b, 1e-6)
@@ -72,12 +72,12 @@ class LibBinHygieneTest < Minitest::Test
     assert_in_delta(1.0, reloaded.u.as_f32, 1e-6)
 
     out_be = "".b
-    converted = CompactContainer.convert(buf, out_be, false, true)
+    converted = CompactContainer.convert(buf, out_be, input_endian: :little, output_endian: :big)
     assert_equal(421, converted.leaves[1].a)
-    reloaded_be = CompactContainer.load(out_be, true)
+    reloaded_be = CompactContainer.load(out_be, endian: :big)
     assert_equal(421, reloaded_be.leaves[1].a)
 
-    dyn = dyn_klass.load([5, 99].pack("VV"), false)
+    dyn = dyn_klass.load([5, 99].pack("VV"), endian: :little)
     assert_equal(5, dyn.x)
     assert_equal(99, dyn.y)
   end
@@ -130,7 +130,7 @@ class LibBinHygieneTest < Minitest::Test
     LibBin.with_output(nil) do
       # Only 6 bytes: :first succeeds (4 bytes -> offset 4), :second fails
       err = assert_raises(LibBin::EOFError) do
-        LeafRecord.load("\x01\x00\x00\x00\x02\x00".b, false)
+        LeafRecord.load("\x01\x00\x00\x00\x02\x00".b, endian: :little)
       end
     end
     assert_kind_of(RuntimeError, err)
@@ -144,7 +144,7 @@ class LibBinHygieneTest < Minitest::Test
     err_vec = nil
     LibBin.with_output(nil) do
       err_vec = assert_raises(LibBin::EOFError) do
-        LeafRecord.load(two_and_half, false, nil, nil, 3)
+        LeafRecord.load(two_and_half, endian: :little, length: 3)
       end
     end
     assert_equal(LeafRecord, err_vec.structure)
@@ -160,7 +160,7 @@ class LibBinHygieneTest < Minitest::Test
       # 2 bytes header + 4 bytes leaf.first + 2 truncated bytes for leaf.second
       data = [0x1122].pack("v") + [0x33445566].pack("V") + "\x77\x88".b
       err = assert_raises(LibBin::EOFError) do
-        NestedParent.load(data, false)
+        NestedParent.load(data, endian: :little)
       end
     end
     assert_equal(LeafRecord, err.structure)
@@ -173,7 +173,7 @@ class LibBinHygieneTest < Minitest::Test
     err2 = nil
     LibBin.with_output(nil) do
       err2 = assert_raises(LibBin::EOFError) do
-        NestedParent.load("\x11\x22\x33\x44\x55\x66".b, false)
+        NestedParent.load("\x11\x22\x33\x44\x55\x66".b, endian: :little)
       end
     end
     assert_equal(LeafRecord, err2.structure)
@@ -186,7 +186,7 @@ class LibBinHygieneTest < Minitest::Test
     LibBin.with_output(nil) do
       # Fails on byte 2 (index 2 of count: 4)
       err_eof = assert_raises(LibBin::EOFError) do
-        CountStruct.load("\x01\x02".b, false)
+        CountStruct.load("\x01\x02".b, endian: :little)
       end
     end
     assert_equal(CountStruct, err_eof.structure)
@@ -198,7 +198,7 @@ class LibBinHygieneTest < Minitest::Test
     LibBin.with_output(nil) do
       bad = [0x1234].pack("v") + [0xcafebabe].pack("V")
       err_val = assert_raises(LibBin::ValidationError) do
-        ValidatedStruct.load(bad, false)
+        ValidatedStruct.load(bad, endian: :little)
       end
     end
     assert_kind_of(LibBin::Error, err_val)
@@ -212,7 +212,7 @@ class LibBinHygieneTest < Minitest::Test
     LibBin.with_output(nil) do
       data = [10, 20, 200].pack("VVV")
       err_cnt_val = assert_raises(LibBin::ValidationError) do
-        CountValidated.load(data, false)
+        CountValidated.load(data, endian: :little)
       end
     end
     assert_equal(CountValidated, err_cnt_val.structure)
@@ -226,7 +226,7 @@ class LibBinHygieneTest < Minitest::Test
     err_dump = nil
     LibBin.with_output(nil) do
       err_dump = assert_raises(LibBin::ValidationError) do
-        CountValidated.dump(cv, "".b, false)
+        CountValidated.dump(cv, "".b, endian: :little)
       end
     end
     assert_equal(CountValidated, err_dump.structure)
@@ -240,7 +240,7 @@ class LibBinHygieneTest < Minitest::Test
       LibBin::Structure::Field.new(:x, LibBin::Structure::UInt32, nil, nil, nil, false, nil, false, 3, nil, 0, nil)
     end
     assert_raises(LibBin::AlignmentError) do
-      LibBin::Structure::AlignTo.load("".b, false, nil, nil, 6)
+      LibBin::Structure::AlignTo.load("".b, endian: :little, length: 6)
     end
     assert_raises(LibBin::AlignmentError) do
       Class.new(LibBin::Structure) { align_to 5 }
@@ -260,12 +260,12 @@ class LibBinHygieneTest < Minitest::Test
 
     LibBin.with_output(nil) do
       err_stride = assert_raises(LibBin::Error) do
-        StridedStruct.load([1, 2].pack("VV"), false)
+        StridedStruct.load([1, 2].pack("VV"), endian: :little)
       end
       assert_equal(StridedStruct, err_stride.structure)
 
       err_choice = assert_raises(LibBin::Error) do
-        ChoiceStruct.load("\x09\x00\x00".b, false)
+        ChoiceStruct.load("\x09\x00\x00".b, endian: :little)
       end
       assert_equal(ChoiceStruct, err_choice.structure)
       assert_equal(:body, err_choice.field)
@@ -274,32 +274,32 @@ class LibBinHygieneTest < Minitest::Test
 
   # --- Fiber / Thread / Ractor Safety Tests ---
 
-  def test_fiber_local_big_and_output_with_helpers
-    orig_big = LibBin.big
+  def test_fiber_local_endian_and_output_with_helpers
+    orig_endian = LibBin.default_endian
+    other_endian = (orig_endian == :big) ? :little : :big
     orig_out = LibBin.output
 
     log_a = StringIO.new
     log_b = StringIO.new
 
     f1 = Fiber.new do
-      LibBin.big = true
+      LibBin.default_endian = :big
       LibBin.output = log_a
-      assert_equal(true, LibBin.big)
-      assert_equal(true, LibBin.default_big?)
+      assert_equal(:big, LibBin.default_endian)
       assert_same(log_a, LibBin.output)
 
-      child = Fiber.new { [LibBin.big, LibBin.output] }
+      child = Fiber.new { [LibBin.default_endian, LibBin.output] }
       Fiber.yield(:mid1)
-      [LibBin.big, LibBin.output, child.resume]
+      [LibBin.default_endian, LibBin.output, child.resume]
     end
 
     f2 = Fiber.new do
-      LibBin.big = false
+      LibBin.default_endian = :little
       LibBin.output = log_b
-      assert_equal(false, LibBin.big)
+      assert_equal(:little, LibBin.default_endian)
       assert_same(log_b, LibBin.output)
       Fiber.yield(:mid2)
-      [LibBin.big, LibBin.output]
+      [LibBin.default_endian, LibBin.output]
     end
 
     assert_equal(:mid1, f1.resume)
@@ -308,37 +308,37 @@ class LibBinHygieneTest < Minitest::Test
     res1 = f1.resume
     res2 = f2.resume
     if Fiber.respond_to?(:[])
-      assert_equal([true, log_a, [true, log_a]], res1)
+      assert_equal([:big, log_a, [:big, log_a]], res1)
     else
-      assert_equal([true, log_a, [orig_big, orig_out]], res1)
+      assert_equal([:big, log_a, [orig_endian, orig_out]], res1)
     end
-    assert_equal([false, log_b], res2)
+    assert_equal([:little, log_b], res2)
 
-    assert_equal(orig_big, LibBin.big)
+    assert_equal(orig_endian, LibBin.default_endian)
     assert_same(orig_out, LibBin.output)
 
     # Scoped helpers restore even across exceptions
     custom = StringIO.new
     assert_raises(RuntimeError) do
-      LibBin.with_endian(!orig_big) do
+      LibBin.with_endian(other_endian) do
         LibBin.with_output(custom) do
-          assert_equal(!orig_big, LibBin.big)
+          assert_equal(other_endian, LibBin.default_endian)
           assert_same(custom, LibBin.output)
           raise "boom"
         end
       end
     end
-    assert_equal(orig_big, LibBin.big)
+    assert_equal(orig_endian, LibBin.default_endian)
     assert_same(orig_out, LibBin.output)
   end
 
   def test_thread_isolation_of_endianness
     threads = 4.times.map do |tid|
-      big = tid.even?
+      endian = tid.even? ? :big : :little
       Thread.new do
-        LibBin.with_endian(big) do
+        LibBin.with_endian(endian) do
           50.times do |i|
-            bytes = [i + 1, i + 2].pack(big ? "NN" : "VV")
+            bytes = [i + 1, i + 2].pack(endian == :big ? "NN" : "VV")
             obj = LeafRecord.load(bytes)
             assert_equal(i + 1, obj.first)
             assert_equal(i + 2, obj.second)
@@ -364,8 +364,8 @@ class LibBinHygieneTest < Minitest::Test
     uint16 :count
     uint8  :arr, length: 'count', condition: 'flag == 1'
     zstring :tag, 8
-    enum :kind, { alpha: 1, beta: 2 }, size: 8
-    bitfield :bits, { on: :bool, level: 7 }, size: 8
+    enum :kind, :uint8, { alpha: 1, beta: 2 }
+    bitfield :bits, :uint8, { on: :bool, level: 7 }
   end
 
   def test_version_constant
@@ -381,7 +381,7 @@ class LibBinHygieneTest < Minitest::Test
       ractors = 4.times.map do |rid|
         Ractor.new(rid) do |id|
           big = id.even?
-          LibBin.big = big
+          LibBin.default_endian = big ? :big : :little
 
           # 1. Structure never loaded on main Ractor (exercises Ractor-local flags cache)
           pack_fmt = big ? "Nnn" : "Vvv"
@@ -400,7 +400,7 @@ class LibBinHygieneTest < Minitest::Test
           # 3. Structured exception inside non-main Ractor with silenced output
           eof_info = LibBin.with_output(nil) do
             begin
-              LibBinHygieneTest::RactorFreshStruct.load([1, 2].pack("Nn"), true)
+              LibBinHygieneTest::RactorFreshStruct.load([1, 2].pack("Nn"), endian: :big)
               nil
             rescue LibBin::EOFError => e
               [e.structure.name, e.field, e.offset]

@@ -255,6 +255,35 @@ static inline int libbin_io_eof(libbin_io_t *bio) {
   return RTEST(rb_funcall(bio->io, id_eof_p, 0));
 }
 
+static inline int libbin_io_remaining_bytes(libbin_io_t *bio, size_t *rem_out) {
+  if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
+    ptrdiff_t eff = libbin_io_effective_end(bio, (size_t)RSTRING_LEN(bio->buf_str));
+    *rem_out = (bio->pos >= 0 && bio->pos < eff) ? (size_t)(eff - bio->pos) : 0;
+    return 1;
+  }
+#ifdef LIBBIN_HAVE_IO_BUFFER
+  if (bio->kind == LIBBIN_IO_BUFFER) {
+    void *raw_base = NULL;
+    size_t size = 0;
+    rb_io_buffer_get_bytes(bio->io, &raw_base, &size);
+    if (!raw_base) {
+      *rem_out = 0;
+      return 1;
+    }
+    ptrdiff_t eff = libbin_io_effective_end(bio, size);
+    *rem_out = (bio->pos >= 0 && bio->pos < eff) ? (size_t)(eff - bio->pos) : 0;
+    return 1;
+  }
+#endif
+  if (bio->end_limit >= 0) {
+    ptrdiff_t pos = libbin_io_tell(bio);
+    *rem_out = (pos >= 0 && pos < bio->end_limit) ? (size_t)(bio->end_limit - pos) : 0;
+    return 1;
+  }
+  *rem_out = 0;
+  return 0;
+}
+
 static inline const char *libbin_io_read_bytes(libbin_io_t *bio, size_t cnt, VALUE *guard) {
   if (bio->kind == LIBBIN_IO_STRINGIO || bio->kind == LIBBIN_IO_STRING) {
     if (cnt == 0) {

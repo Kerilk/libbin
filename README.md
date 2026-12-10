@@ -64,7 +64,7 @@ class MOT2File < LibBin::Structure
     
     # the size of this structure is known (Some structure's size can only be known
     # at runtime.
-    def self.size(*args)
+    def self.size(*args, **kwargs)
       12
     end
   end
@@ -213,12 +213,12 @@ require 'stringio'
 # open a file in binary mode
 File.open(File.join("test", "binary", "motion_be.bin"), "rb") do |f|
   # Load a big endian motion file.
-  mot = MOT2File.load(f, true)
+  mot = MOT2File.load(f, endian: :big)
   # print the total number of keys in tracks:
   puts mot.records.collect(&:num_keys).reduce(:+)
   # write the file in little endian format
   str = StringIO.new.binmode
-  MOT2File.dump(mot, str, false) # or mot.__dump(str, false)
+  MOT2File.dump(mot, str, endian: :little) # or mot.__dump(str, endian: :little)
   # compare the output to the reference file
   File.open(File.join("test", "binary", "motion_le.bin"), "rb") do |g|
     raise "Error!" unless str.string == g.read
@@ -365,9 +365,9 @@ class Table < LibBin::Structure
 end
 ```
 
-### Bitfield Upgrades (`bit_order: :msb`, per-field `signed:`, `:bool`)
+### Bitfield Upgrades (`bit_order: :msb`, per-field `signed:`, strict booleans)
 
-Bitfields support MSB-first console/PowerPC packing, per-field signedness, and 1-bit booleans (with `?` predicate helpers):
+Bitfields support MSB-first console/PowerPC packing, per-field signedness, and strict 1-bit booleans (both `1` and `:bool` decode to `true`/`false`, default to `false` on `.new`, expose `flag?` predicates, and raise `TypeError` on non-boolean assignment; use `[1, :uint]` or `[1, :int]` for numeric 1-bit fields). Inline `bitfield :flags, :uint16, { ... }` and `enum :kind, :uint16, { ... }` declarations are also supported directly on `Structure`:
 
 ```ruby
 class PackedVertexFlags < LibBin::Structure
@@ -387,7 +387,7 @@ class PackedVertexFlags < LibBin::Structure
     locked:  { type: :bool }
   }, size: 16
 end
-# pkt.flags.visible? => true/false
+# pkt.flags.visible? => false
 ```
 
 ### Strings (`zstring`, `trim: true`, `utf16` / `utf16_le` / `utf16_be`)
@@ -407,22 +407,24 @@ end
 
 ```ruby
   # Load directly from an ASCII-8BIT String or IO::Buffer, or dump into a String:
-  obj = AssetHeader.load(bytes, false)
+  obj = AssetHeader.load(bytes, endian: :little)
   out = "".b
-  AssetHeader.dump(obj, out, false)
+  AssetHeader.dump(obj, out, endian: :little)
 
   # Load from an explicit slice window without allocating a StringIO wrapper:
   slice_obj = AssetHeader.load(bytes, offset: 64, limit: 128)
 
   # Stream sequentially through Zlib::GzipReader / IO.pipe:
-  Zlib::GzipReader.open("packet.bin.gz") { |gz| PaddedEntry.load(gz, false) }
+  Zlib::GzipReader.open("packet.bin.gz") { |gz| PaddedEntry.load(gz, endian: :little) }
 ```
 
-### Bounded Windows, Class Endianness, Enum Bitfields & Extended Floats (`2.2.0`)
+### Keyword APIs, `3.0.0` Features, Class Endianness, Enum Bitfields & Extended Floats
+
+All `.load`, `.dump`, `.convert`, `.size`, and `.shape` methods (`Structure`, `Union`, `Enum`, `Bitfield`, and scalars) accept uniform keyword arguments (`endian:` `:little`/`:big`, `input_endian:`/`output_endian:`, `length:`, `offset:`, `limit:`, `parent:`, `index:`, `previous_offset:`, `kind:`), direct binary `String` inputs, and `length: :eof` bulk/leaf fast paths:
 
 ```ruby
-class Kind < LibBin::Structure::Enum
-  set_map(foo: 1, bar: 2)
+class Kind < LibBin::Enum
+  self.map = { foo: 1, bar: 2 }
 end
 
 class Packet < LibBin::Structure
@@ -433,10 +435,12 @@ class Packet < LibBin::Structure
     kind:   [4, Kind],                  # enum-typed bitfield subfield
     active: :bool
   }, size: 16
+  enum     :mode, :uint16, { fast: 0, safe: 1 } # inline Enum DSL
+  bitfield :opts, :uint8,  { flag: 1, tag: 7 }  # inline Bitfield DSL
   uint16 :payload_size
   struct :payload, byte_size: :payload_size do
     zstring :name, :eof                 # NUL-trimmed or terminated at payload_size boundary
-    uint16  :items, count: :eof         # read remaining bytes inside byte_size window
+    uint16  :items, length: :eof        # read remaining bytes inside byte_size window
   end
   float80_le  :precision80              # decoded as BigDecimal
   float128_le :precision128             # decoded as BigDecimal
@@ -468,10 +472,10 @@ puts shape.to_table(max_depth: 2, collapse_arrays: true)
 
 ### Structured Exceptions & Concurrency (`LibBin::Error`, Fiber / Ractor Safety)
 
-`LibBin` raises structured subclasses of `LibBin::Error < RuntimeError` (`LibBin::EOFError`, `LibBin::ValidationError`, `LibBin::AlignmentError`) carrying `#structure`, `#field`, `#offset`, and `#index` of the innermost failing frame. `LibBin.big` and `LibBin.output` are Fiber-local (scoped cleanly via `LibBin.with_endian` / `LibBin.with_output`), and the C extension supports Ruby GC compaction and parallel `Ractor` execution:
+`LibBin` raises structured subclasses of `LibBin::Error < RuntimeError` (`LibBin::EOFError`, `LibBin::ValidationError`, `LibBin::AlignmentError`) carrying `#structure`, `#field`, `#offset`, and `#index` of the innermost failing frame. `LibBin.default_endian` and `LibBin.output` are Fiber-local (scoped cleanly via `LibBin.with_endian` / `LibBin.with_output`), and the C extension supports Ruby GC compaction and parallel `Ractor` execution:
 
 ```ruby
-LibBin.with_endian(false) do
+LibBin.with_endian(:little) do
   LibBin.with_output(nil) do # silence frame trace output if handling programmatically
     begin
       Chunk.load("\x01\x00".b)

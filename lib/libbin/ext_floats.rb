@@ -9,43 +9,66 @@ module LibBin
     module ExtendedFloatSupport
       # @private
       module ClassMethods
-        def size(_value = nil, _previous_offset = 0, _parent = nil, _index = nil, length = nil)
-          length ? byte_size * length : byte_size
+        def size(_value = nil, previous_offset: 0, length: nil, parent: nil, index: nil)
+          length ? byte_size * Integer(length) : byte_size
         end
 
-        def shape(_value = nil, previous_offset = 0, _parent = nil, _index = nil, kind = DataShape, length = nil)
-          total = length ? byte_size * length : byte_size
+        def shape(_value = nil, previous_offset: 0, kind: DataShape, length: nil, parent: nil, index: nil)
+          previous_offset ||= 0
+          kind ||= DataShape
+          total = length ? byte_size * Integer(length) : byte_size
+          return nil if total == 0
           kind.new(previous_offset, previous_offset + total - 1)
         end
 
-        def load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
-          big = endian_override.nil? ? !!input_big : endian_override
+        def load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
+          big = endian_override.nil? ? LibBin.resolve_endian_big(endian) : endian_override
           sz = byte_size
-          if length
-            raw = Str.load(input, input_big, parent, index, sz * length)
-            Array.new(length) { |i| decode_bytes(raw.byteslice(i * sz, sz), big) }
+          if length == :eof
+            raw = Str.load(input, endian: endian, length: :eof, offset: offset, limit: limit, parent: parent, index: index)
+            cnt = raw.bytesize / sz
+            Array.new(cnt) { |i| decode_bytes(raw.byteslice(i * sz, sz), big) }
+          elsif length
+            len = Integer(length)
+            raise ArgumentError, "length must be non-negative: #{len}" if len < 0
+            if len == 0
+              Str.load(input, endian: endian, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
+              return []
+            end
+            raw = Str.load(input, endian: endian, length: sz * len, offset: offset, limit: limit, parent: parent, index: index)
+            Array.new(len) { |i| decode_bytes(raw.byteslice(i * sz, sz), big) }
           else
-            decode_bytes(Str.load(input, input_big, parent, index, sz), big)
+            decode_bytes(Str.load(input, endian: endian, length: sz, offset: offset, limit: limit, parent: parent, index: index), big)
           end
         end
 
-        def dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
-          big = endian_override.nil? ? !!output_big : endian_override
-          if length
-            raise ArgumentError, "array too short for length: got #{value.length} needed #{length}" if value.length < length
+        def dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
+          big = endian_override.nil? ? LibBin.resolve_endian_big(endian) : endian_override
+          endian_sym = big ? :big : :little
+          if length == :eof
             buf = +""
             buf.force_encoding(Encoding::BINARY)
-            length.times { |i| buf << encode_bytes(value[i], big) }
-            Str.dump(buf, output, output_big, parent, index, byte_size * length)
+            value.each { |elem| buf << encode_bytes(elem, big) }
+            Str.dump(buf, output, endian: endian_sym, length: buf.bytesize, parent: parent, index: index)
+          elsif length
+            len = Integer(length)
+            raise ArgumentError, "length must be non-negative: #{len}" if len < 0
+            raise ArgumentError, "array too short for length: got #{value.length} needed #{len}" if value.length < len
+            buf = +""
+            buf.force_encoding(Encoding::BINARY)
+            len.times { |i| buf << encode_bytes(value[i], big) }
+            Str.dump(buf, output, endian: endian_sym, length: byte_size * len, parent: parent, index: index)
           else
-            Str.dump(encode_bytes(value, big), output, output_big, parent, index, byte_size)
+            Str.dump(encode_bytes(value, big), output, endian: endian_sym, length: byte_size, parent: parent, index: index)
           end
           nil
         end
 
-        def convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
-          val = load(input, input_big, parent, index, length)
-          dump(val, output, output_big, parent, index, length)
+        def convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
+          ibig = endian_override.nil? ? LibBin.resolve_endian_big(input_endian) : endian_override
+          obig = endian_override.nil? ? (output_endian.nil? ? !ibig : LibBin.resolve_endian_big(output_endian)) : endian_override
+          val = load(input, endian: ibig ? :big : :little, length: length, parent: parent, index: index)
+          dump(val, output, endian: obig ? :big : :little, length: length, parent: parent, index: index)
           val
         end
       end
