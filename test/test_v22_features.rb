@@ -8,11 +8,11 @@ require 'libbin'
 
 class TestV22Features < Minitest::Test
   def setup
-    LibBin.big = nil
+    LibBin.default_endian = nil
   end
 
   def teardown
-    LibBin.big = nil
+    LibBin.default_endian = nil
     LibBin.output = $stderr
   end
 
@@ -56,8 +56,8 @@ class TestV22Features < Minitest::Test
     assert_equal :little, sub_child.endian
     assert_nil Class.new(parent_cls) { endian nil }.endian
 
-    # All tests run cleanly regardless of fiber LibBin.big default
-    LibBin.with_endian(true) do
+    # All tests run cleanly regardless of fiber LibBin.default_endian
+    LibBin.with_endian(:big) do
       raw = [0x1234, 0x5678, 0x9ABC, 0xDEF0].pack("S<S<S>S<")
       obj = parent_cls.load(raw)
       assert_equal 0x1234, obj.a
@@ -69,25 +69,25 @@ class TestV22Features < Minitest::Test
       parent_cls.dump(obj, dumped)
       assert_equal raw, dumped
 
-      # Explicit input_big on top-level load stays honored for child non-overridden structs,
+      # Explicit endian: :big on top-level load stays honored for child non-overridden structs,
       # while be_override still enforces endian :big
-      cobj = child_cls.load([0x1234].pack("S>"), true)
+      cobj = child_cls.load([0x1234].pack("S>"), endian: :big)
       assert_equal 0x1234, cobj.val
 
-      # convert honors output_big argument when endianness isn't forced
+      # convert honors output_endian argument when endianness isn't forced
       out_be = "".b
-      converted = child_cls.convert([0x1234].pack("S<"), out_be, nil, true)
+      converted = child_cls.convert([0x1234].pack("S<"), out_be, output_endian: :big)
       assert_equal 0x1234, converted.val
       assert_equal [0x1234].pack("S>"), out_be
     end
   end
 
   def test_enum_decode_encode_and_enum_bitfields
-    color_enum = Class.new(LibBin::Structure::Enum) do
-      set_map(red: 1, green: 2, blue: 3)
+    color_enum = Class.new(LibBin::Enum) do
+      self.map = { red: 1, green: 2, blue: 3 }
     end
-    signed_enum = Class.new(LibBin::Structure::Enum) do
-      set_map(neg_two: -2, zero: 0, one: 1)
+    signed_enum = Class.new(LibBin::Enum) do
+      self.map = { neg_two: -2, zero: 0, one: 1 }
     end
 
     assert_equal :green, color_enum.decode(2)
@@ -97,24 +97,24 @@ class TestV22Features < Minitest::Test
 
     pkt_cls = Class.new(LibBin::Structure) do
       endian :little
-      bitfield :flags, {
+      bitfield :flags, :uint16, {
         color: [3, color_enum],
         flag: :bool,
         delta: { bits: 4, signed: true, enum: signed_enum },
         tag: { bits: 8, enum: color_enum }
-      }, size: 16
+      }
     end
 
     # Generic fallback path subclass (custom accessor disables fast compile)
-    generic_bf_fallback = Class.new(LibBin::Structure::Bitfield) do
-      set_type_size 16, false, false
-      set_bit_order :msb
-      set_map({
+    generic_bf_fallback = Class.new(LibBin::Bitfield) do
+      self.type = :uint16_le
+      self.bit_order = :msb
+      self.map = {
         color: [3, color_enum],
         flag: :bool,
         mode: { bits: 4, enum: color_enum },
         pad: 8
-      })
+      }
       alias_method :orig_color=, :color=
       def color=(v)
         @hooked = true
@@ -134,18 +134,18 @@ class TestV22Features < Minitest::Test
     assert_equal [raw_val].pack("S<"), out
 
     conv_out = "".b
-    pkt_cls.convert([raw_val].pack("S<"), conv_out, false, true)
+    pkt_cls.convert([raw_val].pack("S<"), conv_out, input_endian: :little, output_endian: :big)
     assert_equal [raw_val].pack("S>"), conv_out
 
     # Verify generic fallback + MSB ordering
     msb_raw = (1 << 13) | (1 << 12) | (3 << 8) | 0x2A
-    loaded_gen = generic_bf_fallback.load([msb_raw].pack("S<"), false)
+    loaded_gen = generic_bf_fallback.load([msb_raw].pack("S<"), endian: :little)
     assert_equal :red, loaded_gen.color
     assert_equal true, loaded_gen.flag?
     assert_equal :blue, loaded_gen.mode
     assert_equal 0x2A, loaded_gen.pad
     gen_out = "".b
-    generic_bf_fallback.dump(loaded_gen, gen_out, false)
+    generic_bf_fallback.dump(loaded_gen, gen_out, endian: :little)
     assert_equal [msb_raw].pack("S<"), gen_out
   end
 
@@ -218,7 +218,7 @@ class TestV22Features < Minitest::Test
     assert_equal raw, dumped
 
     conv = "".b
-    list_cls.convert(raw, conv, false, true)
+    list_cls.convert(raw, conv, input_endian: :little, output_endian: :big)
     assert_equal [1, 100, 2, 200].pack("CS>CS>"), conv
 
     # Trailing 2 bytes of padding at 4-byte boundary must terminate cleanly without EOFError
@@ -286,7 +286,7 @@ class TestV22Features < Minitest::Test
 
     # Convert copies remaining trailing bytes inside byte_size window
     conv = "".b
-    pkt_cls.convert(raw, conv, false, false)
+    pkt_cls.convert(raw, conv, input_endian: :little, output_endian: :little)
     assert_equal raw, conv
 
     # Dump zero-pads underfilled byte_size window
@@ -431,7 +431,7 @@ class TestV22Features < Minitest::Test
 
       # BE convert round-trip
       conv_be = "".b
-      gen_cls.convert(raw_ni, conv_be, false, true)
+      gen_cls.convert(raw_ni, conv_be, input_endian: :little, output_endian: :big)
       assert_equal(-1, be_cls.load(conv_be).infinite?)
     end
 

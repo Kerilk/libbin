@@ -38,16 +38,16 @@ class LibBinFastPathsTest < Minitest::Test
     outer, inner = sample_schema
     orig = build_sample(outer, inner)
 
-    [false, true].each do |big|
+    [:little, :big].each do |endian|
       sio = StringIO.new("".b, "wb")
-      outer.dump(orig, sio, big)
+      outer.dump(orig, sio, endian: endian)
       expected = sio.string
 
       str_out = "".b
-      outer.dump(orig, str_out, big)
+      outer.dump(orig, str_out, endian: endian)
       assert_equal(expected, str_out)
 
-      loaded = outer.load(str_out, big)
+      loaded = outer.load(str_out, endian: endian)
       assert_equal("TEST", loaded.magic)
       assert_equal(3, loaded.num_items)
       assert_equal([1.5, 3.0, 4.5], loaded.items.map(&:x))
@@ -56,22 +56,23 @@ class LibBinFastPathsTest < Minitest::Test
       assert_equal(0x12345678, loaded.aligned_val)
       assert_equal("hello\x00", loaded.label)
 
+      other_endian = (endian == :little) ? :big : :little
       conv_out = "".b
-      outer.convert(str_out, conv_out, big, !big)
-      reloaded = outer.load(conv_out, !big)
+      outer.convert(str_out, conv_out, input_endian: endian, output_endian: other_endian)
+      reloaded = outer.load(conv_out, endian: other_endian)
       assert_equal(0x12345678, reloaded.aligned_val)
       assert_equal([1.5, 3.0, 4.5], reloaded.items.map(&:x))
       assert_equal("hello\x00", reloaded.label)
     end
 
     # Frozen string raises FrozenError on dump
-    assert_raises(FrozenError) { outer.dump(orig, "".b.freeze, false) }
+    assert_raises(FrozenError) { outer.dump(orig, "".b.freeze, endian: :little) }
 
     # EOF on String raises RuntimeError / EOFError
     silence_output do
-      assert_raises(RuntimeError) { outer.load("TE".b, false) }
+      assert_raises(RuntimeError) { outer.load("TE".b, endian: :little) }
       nul_struct = Class.new(LibBin::Structure) { string :s }
-      assert_raises(EOFError) { nul_struct.load("".b, false) }
+      assert_raises(EOFError) { nul_struct.load("".b, endian: :little) }
     end
 
     # Standalone scalar on String
@@ -88,19 +89,20 @@ class LibBinFastPathsTest < Minitest::Test
     orig = build_sample(outer, inner)
 
     with_silenced_experimental_warning do
-      [false, true].each do |big|
+      [:little, :big].each do |endian|
+        other_endian = (endian == :little) ? :big : :little
         sio = StringIO.new("".b, "wb")
-        outer.dump(orig, sio, big)
+        outer.dump(orig, sio, endian: endian)
         expected = sio.string
 
         # Dump into growing IO::Buffer
         out_buf = IO::Buffer.new(0)
-        outer.dump(orig, out_buf, big)
+        outer.dump(orig, out_buf, endian: endian)
         assert_equal(expected, out_buf.get_string)
 
         # Load from IO::Buffer
         in_buf = IO::Buffer.for(expected)
-        loaded = outer.load(in_buf, big)
+        loaded = outer.load(in_buf, endian: endian)
         assert_equal("TEST", loaded.magic)
         assert_equal([1.5, 3.0, 4.5], loaded.items.map(&:x))
         assert_equal(0x12345678, loaded.aligned_val)
@@ -108,15 +110,15 @@ class LibBinFastPathsTest < Minitest::Test
 
         # Convert between IO::Buffers
         conv_buf = IO::Buffer.new(expected.bytesize)
-        outer.convert(in_buf, conv_buf, big, !big)
-        reloaded = outer.load(conv_buf, !big)
+        outer.convert(in_buf, conv_buf, input_endian: endian, output_endian: other_endian)
+        reloaded = outer.load(conv_buf, endian: other_endian)
         assert_equal(0x12345678, reloaded.aligned_val)
         assert_equal([0.25, 0.5, 0.75], reloaded.items.map(&:u))
       end
 
       # EOF on IO::Buffer
       silence_output do
-        assert_raises(RuntimeError) { outer.load(IO::Buffer.for("TE".b), false) }
+        assert_raises(RuntimeError) { outer.load(IO::Buffer.for("TE".b), endian: :little) }
       end
     end
   end
@@ -135,13 +137,13 @@ class LibBinFastPathsTest < Minitest::Test
     obj.c = 0x7788
     out = StringIO.new("\xaa\xbb".b, "r+b")
     out.pos = 2
-    klass.dump(obj, out, false)
+    klass.dump(obj, out, endian: :little)
     assert_equal(14, out.pos)
     assert_equal("\xaa\xbb\x22\x11\x00\x00\x00\x00\x66\x55\x44\x33\x88\x77".b, out.string)
 
     inp = StringIO.new(out.string, "rb")
     inp.pos = 2
-    loaded = klass.load(inp, false)
+    loaded = klass.load(inp, endian: :little)
     assert_equal(14, inp.pos)
     assert_equal(0x1122, loaded.a)
     assert_equal(0x33445566, loaded.b)
@@ -149,11 +151,11 @@ class LibBinFastPathsTest < Minitest::Test
 
     # Read-only / write-only / closed StringIO raise standard IOError
     silence_output do
-      assert_raises(IOError) { klass.dump(obj, StringIO.new("".b, "rb"), false) }
-      assert_raises(IOError) { klass.load(StringIO.new("".b, "wb"), false) }
+      assert_raises(IOError) { klass.dump(obj, StringIO.new("".b, "rb"), endian: :little) }
+      assert_raises(IOError) { klass.load(StringIO.new("".b, "wb"), endian: :little) }
       closed = StringIO.new("".b, "rb")
       closed.close
-      assert_raises(IOError) { klass.load(closed, false) }
+      assert_raises(IOError) { klass.load(closed, endian: :little) }
     end
 
     # StringIO subclass overriding read still uses Ruby dispatch
@@ -166,7 +168,7 @@ class LibBinFastPathsTest < Minitest::Test
     end
     sub_sio = sub_sio_class.new(out.string, "rb")
     sub_sio.pos = 2
-    loaded2 = klass.load(sub_sio, false)
+    loaded2 = klass.load(sub_sio, endian: :little)
     assert_operator(reads, :>=, 3)
     assert_equal(0x33445566, loaded2.b)
 
@@ -176,7 +178,7 @@ class LibBinFastPathsTest < Minitest::Test
       uint32 :first
       uint32 :second, condition: proc { pos_seen = __input.pos; true }
     end
-    ps = proc_klass.load(StringIO.new([1, 2].pack("V2"), "rb"), false)
+    ps = proc_klass.load(StringIO.new([1, 2].pack("V2"), "rb"), endian: :little)
     assert_equal(4, pos_seen)
     assert_equal(2, ps.second)
   end
@@ -189,12 +191,12 @@ class LibBinFastPathsTest < Minitest::Test
     obj.vals = (1..100).to_a
 
     sio = StringIO.new("".b, "wb")
-    klass.dump(obj, sio, false)
+    klass.dump(obj, sio, endian: :little)
     assert_equal(400, sio.pos)
     assert_equal((1..100).to_a.pack("V*"), sio.string)
 
     conv = StringIO.new("".b, "wb")
-    res = klass.convert(StringIO.new(sio.string, "rb"), conv, false, true)
+    res = klass.convert(StringIO.new(sio.string, "rb"), conv, input_endian: :little, output_endian: :big)
     assert_equal((1..100).to_a, res.vals)
     assert_equal((1..100).to_a.pack("N*"), conv.string)
   end
@@ -204,20 +206,20 @@ class LibBinFastPathsTest < Minitest::Test
     klass = Class.new(LibBin::Structure) do
       uint32 :val
     end
-    s1 = klass.load(StringIO.new([10].pack("V"), "rb"), false)
+    s1 = klass.load(StringIO.new([10].pack("V"), "rb"), endian: :little)
     assert_equal(10, s1.val)
 
     # Now override setter dynamically AFTER klass flags were cached
     klass.remove_method(:val=)
     klass.define_method(:val=) { |v| @val = v * 2 }
-    s2 = klass.load(StringIO.new([10].pack("V"), "rb"), false)
+    s2 = klass.load(StringIO.new([10].pack("V"), "rb"), endian: :little)
     assert_equal(20, s2.val)
 
     # Override getter dynamically AFTER klass flags were cached
     klass.remove_method(:val)
     klass.define_method(:val) { @val + 1 }
     out = StringIO.new("".b, "wb")
-    klass.dump(s2, out, false)
+    klass.dump(s2, out, endian: :little)
     assert_equal([21].pack("V"), out.string)
 
     # 2. Subclass whose parent defines custom inherited WITHOUT super (like Bayonetta::UByteList)
@@ -226,8 +228,8 @@ class LibBinFastPathsTest < Minitest::Test
       def self.inherited(sub)
         sub.instance_variable_set(:@fields, @fields.dup)
       end
-      def __load(input, input_big, parent = nil, index = nil)
-        __set_load_state(input, !input_big, parent, index)
+      def __load(input, endian: nil, parent: nil, index: nil)
+        __set_load_state(input, !LibBin.resolve_endian_big(endian), parent, index)
         __load_fields
         __unset_load_state
         self
@@ -237,17 +239,17 @@ class LibBinFastPathsTest < Minitest::Test
     wrapper = Class.new(LibBin::Structure) do
       field :item, sub
     end
-    w = wrapper.load(StringIO.new([0x12345678].pack("N"), "rb"), false)
+    w = wrapper.load(StringIO.new([0x12345678].pack("N"), "rb"), endian: :little)
     assert_equal(0x12345678, w.item.raw)
 
     # 3. Recursive custom __dump calling __dump_fields then child __dump (like BoneIndexTranslateTable)
     tree = Class.new(LibBin::Structure) do
       uint16 :val
       attr_accessor :children
-      def __dump(output, output_big, parent = nil, index = nil)
-        __set_dump_state(output, output_big, parent, index)
+      def __dump(output, endian: nil, parent: nil, index: nil)
+        __set_dump_state(output, LibBin.resolve_endian_big(endian), parent, index)
         __dump_fields
-        (@children || []).each { |c| c.__dump(output, output_big, self, nil) }
+        (@children || []).each { |c| c.__dump(output, endian: endian, parent: self) }
         __unset_dump_state
         self
       end
@@ -261,7 +263,7 @@ class LibBinFastPathsTest < Minitest::Test
     t1.children = [t2, t3]
     rk = root_klass.new; rk.root = t1
     tout = StringIO.new("".b, "wb")
-    root_klass.dump(rk, tout, false)
+    root_klass.dump(rk, tout, endian: :little)
     assert_equal([1, 2, 3].pack("v3"), tout.string)
     assert_equal(6, tout.pos)
 
@@ -271,7 +273,7 @@ class LibBinFastPathsTest < Minitest::Test
     inst.x = 5
     inst.define_singleton_method(:x) { 99 }
     sout = StringIO.new("".b, "wb")
-    simple.dump(inst, sout, false)
+    simple.dump(inst, sout, endian: :little)
     assert_equal([99].pack("v"), sout.string)
   end
 
@@ -293,7 +295,7 @@ class LibBinFastPathsTest < Minitest::Test
       LibBin.output = err_io
       inp = StringIO.new([42].pack("V"), "rb")
       g = grand.new
-      assert_raises(RuntimeError) { g.__load(inp, false) }
+      assert_raises(RuntimeError) { g.__load(inp, endian: :little) }
       lines = err_io.string.lines
       assert_equal(3, lines.size)
       assert_match(/boom/, lines[0])

@@ -25,11 +25,36 @@
 #endif
 
 #define LIBBIN_MAX_FRAMES 64
+#define LIBBIN_INLINE_STATES 16
+
+struct libbin_ctx;
+
+typedef struct cStructure_state {
+  VALUE __input;
+  VALUE __output;
+  VALUE __input_big;
+  VALUE __output_big;
+  VALUE __parent;
+  VALUE __index;
+  VALUE __position;
+  VALUE __cur_position;
+  VALUE __offset;
+  VALUE __condition;
+  VALUE __type;
+  VALUE __length;
+  VALUE __count;
+  VALUE __iterator;
+  VALUE __value;
+  /* non-VALUE fields below; cStructure_mark / cStructure_compact cover all VALUEs above */
+  struct libbin_ctx *active_ctx;
+  uint8_t on_heap;
+} cStructure_state_t;
 
 typedef struct libbin_frame {
   VALUE self;
   VALUE field;
   VALUE index;
+  cStructure_state_t *prev_state;
   uint8_t mode; /* 0 = load, 1 = dump, 2 = convert */
 } libbin_frame_t;
 
@@ -41,11 +66,13 @@ typedef struct libbin_ctx {
   uint8_t has_out;
   size_t frame_depth;
   libbin_frame_t frames[LIBBIN_MAX_FRAMES];
+  cStructure_state_t inline_states[LIBBIN_INLINE_STATES];
 } libbin_ctx_t;
 
 libbin_ctx_t *libbin_ctx_from_parent(VALUE parent, VALUE input, VALUE output, uint8_t mode);
 void libbin_ctx_sync_to_ruby(libbin_ctx_t *ctx);
 void libbin_ctx_sync_from_ruby(libbin_ctx_t *ctx);
+void libbin_apply_in_offset_limit(libbin_io_t *io, VALUE off_val, VALUE lim_val);
 
 #include "./data_types.h"
 

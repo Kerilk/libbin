@@ -6,44 +6,30 @@ require_relative 'libbin/data_types'
 # Container module, handles the global state default endianness and error output.
 module LibBin
 
-  DEFAULT_BIG = ([0x12345678].pack("i") == "\x12\x34\x56\x78").freeze
+  DEFAULT_ENDIAN = ([0x12345678].pack("i") == "\x12\x34\x56\x78" ? :big : :little).freeze
   OUTPUT_SILENT = :__libbin_output_silent
-  private_constant :DEFAULT_BIG, :OUTPUT_SILENT
+  private_constant :DEFAULT_ENDIAN, :OUTPUT_SILENT
 
-  if Fiber.respond_to?(:[])
-    def self.fiber_local_get(key)
-      Fiber[key]
-    end
-
-    def self.fiber_local_set(key, val)
-      Fiber[key] = val
-    end
-  else
-    def self.fiber_local_get(key)
-      Thread.current[key]
-    end
-
-    def self.fiber_local_set(key, val)
-      Thread.current[key] = val
-    end
-  end
-  private_class_method :fiber_local_get, :fiber_local_set
-
-  # Returns the current Fiber-local default endianness (+true+ for big endian).
-  def self.big
-    val = fiber_local_get(:libbin_big)
-    val.nil? ? DEFAULT_BIG : val
+  # Returns the current Fiber-local default endianness (+:little+ or +:big+).
+  def self.default_endian
+    val = Fiber[:libbin_endian]
+    val.nil? ? DEFAULT_ENDIAN : val
   end
 
-  # Sets the current Fiber-local default endianness (+nil+ resets to host endianness).
-  def self.big=(val)
-    fiber_local_set(:libbin_big, val.nil? ? nil : !!val)
+  # Sets the current Fiber-local default endianness (+:little+, +:big+, or +nil+ to reset to host).
+  def self.default_endian=(val)
+    case val
+    when :little, :big, nil
+      Fiber[:libbin_endian] = val
+    else
+      raise ArgumentError, "endian must be :little, :big, or nil (got #{val.inspect})"
+    end
     val
   end
 
   # Returns the current Fiber-local error output stream (defaults to +$stderr+).
   def self.output
-    val = fiber_local_get(:libbin_output)
+    val = Fiber[:libbin_output]
     return $stderr if val.nil?
     return nil if val.equal?(OUTPUT_SILENT)
     val
@@ -52,31 +38,37 @@ module LibBin
   # Sets the current Fiber-local error output stream (+nil+ silences reporting).
   def self.output=(val)
     stored = val.nil? ? OUTPUT_SILENT : (val.equal?($stderr) ? nil : val)
-    fiber_local_set(:libbin_output, stored)
+    Fiber[:libbin_output] = stored
     val
   end
 
-  # Returns true if the current Fiber-local default endianness is big endian.
-  def self.default_big?
-    big
-  end
-
-  # Temporarily overrides {LibBin.big} for the duration of the given block.
-  def self.with_endian(endian_big)
-    prev = fiber_local_get(:libbin_big)
-    self.big = endian_big
+  # Temporarily overrides {LibBin.default_endian} for the duration of the given block.
+  def self.with_endian(endian)
+    prev = Fiber[:libbin_endian]
+    self.default_endian = endian
     yield
   ensure
-    fiber_local_set(:libbin_big, prev)
+    Fiber[:libbin_endian] = prev
   end
 
   # Temporarily overrides {LibBin.output} for the duration of the given block.
   def self.with_output(io)
-    prev = fiber_local_get(:libbin_output)
+    prev = Fiber[:libbin_output]
     self.output = io
     yield
   ensure
-    fiber_local_set(:libbin_output, prev)
+    Fiber[:libbin_output] = prev
+  end
+
+  # Resolves an endianness option (+:little+, +:big+, or +nil+) to a boolean (+true+ for big-endian).
+  def self.resolve_endian_big(endian)
+    e = endian.nil? ? default_endian : endian
+    case e
+    when :little then false
+    when :big then true
+    else
+      raise ArgumentError, "endian must be :little, :big, or nil (got #{endian.inspect})"
+    end
   end
 
   # Base exception raised for binary parsing, validation, alignment, and layout errors.
@@ -116,22 +108,15 @@ module LibBin
     set_fields_array([])
 
     # @!parse
-    #   attr_accessor :__parent
-    #   attr_accessor :__index
-    #   attr_accessor :__position
-    #   attr_accessor :__cur_position
-    #   attr_accessor :__input
-    #   attr_accessor :__output
-    #   attr_accessor :__input_big
-    #   attr_accessor :__output_big
-    #
-    #   attr_accessor :__offset
-    #   attr_accessor :__condition
-    #   attr_accessor :__type
-    #   attr_accessor :__length
-    #   attr_accessor :__count
-    #   attr_accessor :__iterator
-    #   attr_accessor :__value
+    #   attr_reader :__parent
+    #   attr_reader :__index
+    #   attr_reader :__position
+    #   attr_reader :__cur_position
+    #   attr_reader :__input
+    #   attr_reader :__output
+    #   attr_reader :__input_big
+    #   attr_reader :__output_big
+    #   attr_reader :__iterator
     #
     #   # @method __dump_fields
     #   # Dump fields according to the internal state of +self+
@@ -171,12 +156,12 @@ module LibBin
     end
 
     # Returns the size of the structure
-    # @param offset [Integer] position in the stream
+    # @param previous_offset [Integer] position in the stream
     # @param parent [Structure] if given, parent structure
     # @param index [Integer] index if part of a repeated field inside parent
     # @return [Integer] size of the structure
-    def __size(offset = 0, parent = nil, index = nil)
-      __shape(offset, parent, index, DataRange).size
+    def __size(previous_offset: 0, parent: nil, index: nil)
+      __shape(previous_offset: previous_offset, parent: parent, index: index, kind: DataRange).size
     end
 
     # Returns the alignement of the structure
@@ -240,7 +225,7 @@ module LibBin
     private_constant :ENDIAN_UNSET
 
     # Set or get the default endianness for this structure class and subclasses.
-    # @param val [:little, :big, nil] endianness symbol, or nil to inherit LibBin.big
+    # @param val [:little, :big, nil] endianness symbol, or nil to inherit LibBin.default_endian
     # @return [self, :little, :big, nil]
     def self.endian(val = ENDIAN_UNSET)
       if val.equal?(ENDIAN_UNSET)
@@ -252,7 +237,7 @@ module LibBin
     end
 
     # Set the default endianness for this structure class and subclasses.
-    # @param val [:little, :big, nil] endianness symbol, or nil to inherit LibBin.big
+    # @param val [:little, :big, nil] endianness symbol, or nil to inherit LibBin.default_endian
     # @return [:little, :big, nil]
     def self.endian=(val)
       case val
@@ -281,16 +266,16 @@ module LibBin
     end
 
     # Returns the size of a structure
-    # @param value [Structure,Array<Structure>] field or array of field to get the size of
-    # @param offset [Integer] position in the stream
+    # @param value [Structure,Array<Structure>,nil] field or array of field to get the size of
+    # @param previous_offset [Integer] position in the stream
+    # @param length [Integer] if given, the length of the vector
     # @param parent [Structure] if given, parent structure
     # @param index [Integer] index if part of a repeated field inside parent
-    # @param length [Integer] if given, the length of the vector
-    def self.size(value, offset = 0, parent = nil, index = nil, length = nil)
-      if length
-        shape(value, offset, parent, index, DataRange, length).size
+    def self.size(value = nil, previous_offset: 0, length: nil, parent: nil, index: nil)
+      if length || value.nil?
+        shape(value, previous_offset: previous_offset, kind: DataRange, length: length, parent: parent, index: index).size
       else
-        value.__shape(offset, parent, index, DataRange).size
+        value.__shape(previous_offset: previous_offset, parent: parent, index: index, kind: DataRange).size
       end
     end
 

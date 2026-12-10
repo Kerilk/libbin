@@ -42,7 +42,7 @@ class MOT2File < LibBin::Structure
     
     # the size of this structure is known (Some structure's size can only be known
     # at runtime.
-    def self.size(*args)
+    def self.size(*args, **kwargs)
       12
     end
   end

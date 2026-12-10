@@ -12,14 +12,14 @@ class LibBinDslErgonomicsTest < Minitest::Test
       uint32 :first_val, offset: 'ptr', null_offset: nil
     end
     raw0 = [0x11223344, 0x22334455, 0].pack("V3")
-    obj = abs_klass.load(raw0.b, false)
+    obj = abs_klass.load(raw0.b, endian: :little)
     assert_equal(0, obj.ptr)
     assert_equal(0x11223344, obj.first_val)
     assert_equal(0..3, obj.__shape.first_val.range)
     assert_equal(12, obj.__size)
 
     out = StringIO.new.binmode
-    abs_klass.convert(StringIO.new(raw0), out, false, true)
+    abs_klass.convert(StringIO.new(raw0), out, input_endian: :little, output_endian: :big)
     assert_equal([0x11223344, 0, 0].pack("N3"), out.string)
 
     rel_klass = Class.new(LibBin::Structure) do
@@ -31,7 +31,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       field :child, rel_klass
     end
     outer_raw2 = [0xaa, 0].pack("V2")
-    o2 = outer.load(outer_raw2.b, false)
+    o2 = outer.load(outer_raw2.b, endian: :little)
     assert_equal(0, o2.child.rel_off)
     assert_equal(0, o2.child.payload)
     assert_equal(4..7, o2.__shape.child.payload.range)
@@ -54,7 +54,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     # Absent sentinels (-1, 0xffffffff, 0) + nil proc -> all skipped
     raw_absent = [-1, 0xffffffff, 0, 0x99887766].pack("l<V3")
-    obj = klass.load(raw_absent.b, false)
+    obj = klass.load(raw_absent.b, endian: :little)
     assert_nil(obj.val_neg)
     assert_nil(obj.val_max)
     assert_nil(obj.val_default_zero)
@@ -67,13 +67,13 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     # Present at offset 12 even with custom sentinels when offsets == 12
     raw_present = [12, 12, 12, 0x12345678].pack("l<V3")
-    obj2 = klass.load(raw_present.b, false)
+    obj2 = klass.load(raw_present.b, endian: :little)
     assert_equal(0x12345678, obj2.val_neg)
     assert_equal(0x12345678, obj2.val_max)
     assert_equal(0x12345678, obj2.val_default_zero)
 
     out = "".b
-    klass.dump(obj, out, false)
+    klass.dump(obj, out, endian: :little)
     assert_equal([-1, 0xffffffff, 0].pack("l<V2"), out)
   end
 
@@ -102,10 +102,10 @@ class LibBinDslErgonomicsTest < Minitest::Test
     r_dump.binmode
     w_dump.binmode
     writer = Thread.new do
-      pkt_klass.dump(src, w_dump, false)
+      pkt_klass.dump(src, w_dump, endian: :little)
       w_dump.close
     end
-    loaded = pkt_klass.load(r_dump, false)
+    loaded = pkt_klass.load(r_dump, endian: :little)
     r_dump.close
     writer.join
 
@@ -117,14 +117,14 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     # Verify byte layout matches StringIO dump identically
     expected = "".b
-    pkt_klass.dump(src, expected, false)
+    pkt_klass.dump(src, expected, endian: :little)
 
     r_in, w_in = IO.pipe
     r_out, w_out = IO.pipe
     [r_in, w_in, r_out, w_out].each(&:binmode)
     t_in = Thread.new { w_in.write(expected); w_in.close }
     t_conv = Thread.new do
-      pkt_klass.convert(r_in, w_out, false, true)
+      pkt_klass.convert(r_in, w_out, input_endian: :little, output_endian: :big)
       r_in.close
       w_out.close
     end
@@ -134,7 +134,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     t_conv.join
 
     expected_be = "".b
-    pkt_klass.convert(expected, expected_be, false, true)
+    pkt_klass.convert(expected, expected_be, input_endian: :little, output_endian: :big)
     assert_equal(expected_be, converted_bytes)
   end
 
@@ -158,12 +158,12 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     gz_buf = StringIO.new("".b)
     Zlib::GzipWriter.wrap(gz_buf) do |gz|
-      stride_klass.dump(obj, gz, false)
+      stride_klass.dump(obj, gz, endian: :little)
     end
     gz_in = StringIO.new(gz_buf.string)
     loaded_gz = nil
     Zlib::GzipReader.wrap(gz_in) do |gz|
-      loaded_gz = stride_klass.load(gz, false)
+      loaded_gz = stride_klass.load(gz, endian: :little)
     end
     assert_equal(0x1234, loaded_gz.a)
     assert_equal(0x56789abc, loaded_gz.b)
@@ -176,7 +176,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       def initialize; @buf = "".b; end
       def write(s); @buf << s; s.bytesize; end
     end.new
-    stride_klass.dump(obj, min_writer, false)
+    stride_klass.dump(obj, min_writer, endian: :little)
     assert_equal(24, min_writer.buf.bytesize)
 
     min_reader = Class.new do
@@ -188,7 +188,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
         s
       end
     end.new(min_writer.buf)
-    loaded_min = stride_klass.load(min_reader, false)
+    loaded_min = stride_klass.load(min_reader, endian: :little)
     assert_equal("hi", loaded_min.s)
     assert_equal("ok", loaded_min.u)
     assert_equal(0x56789abc, loaded_min.b)
@@ -201,7 +201,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     r, w = IO.pipe
     w.write([1, 2, 3].pack("V3"))
     w.close
-    silence_output { assert_raises(IOError) { bad_seek.load(r, false) } }
+    silence_output { assert_raises(IOError) { bad_seek.load(r, endian: :little) } }
     r.close
   end
 
@@ -224,7 +224,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     obj.last_byte = 9
 
     out = "".b
-    klass.dump(obj, out, false)
+    klass.dump(obj, out, endian: :little)
     expected = [1, 0xaa, 0xaa, 0xaa, 0x2233, 0xff, 0xff, 9].pack("C4S<C3") + ("\xee".b * 7)
     assert_equal(16, out.bytesize)
     assert_equal(expected, out)
@@ -232,7 +232,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     # Verify load + convert preserve original padding bytes during convert!
     raw_in = [1, 0x11, 0x22, 0x33, 0x2233, 0x44, 0x55, 9, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd].pack("C4S<C10")
     conv_out = "".b
-    conv_obj = klass.convert(raw_in, conv_out, false, true)
+    conv_obj = klass.convert(raw_in, conv_out, input_endian: :little, output_endian: :big)
     assert_equal(1, conv_obj.hdr)
     assert_equal(0x2233, conv_obj.val)
     assert_equal(9, conv_obj.last_byte)
@@ -246,8 +246,8 @@ class LibBinDslErgonomicsTest < Minitest::Test
       align_to 4
     end
     aa_out = "".b
-    aa = already_aligned.load([42].pack("V"), false)
-    already_aligned.dump(aa, aa_out, false)
+    aa = already_aligned.load([42].pack("V"), endian: :little)
+    already_aligned.dump(aa, aa_out, endian: :little)
     assert_equal(4, aa_out.bytesize)
     assert_equal([0..3], aa.__shape.leaves(include_padding: true).map(&:range))
     assert_equal([], aa.__shape.gaps)
@@ -259,10 +259,10 @@ class LibBinDslErgonomicsTest < Minitest::Test
       uint8 :ok, condition: 'n > 0'
       skip 2, condition: 'n == 0'
     end
-    d = dyn_klass.load([2, 0xff, 0xee, 0xdd, 0xcc, 77].pack("C6"), false)
+    d = dyn_klass.load([2, 0xff, 0xee, 0xdd, 0xcc, 77].pack("C6"), endian: :little)
     assert_equal(77, d.ok)
     assert_equal(6, d.__size)
-    d0 = dyn_klass.load([0, 0xaa, 0xbb].pack("C3"), false)
+    d0 = dyn_klass.load([0, 0xaa, 0xbb].pack("C3"), endian: :little)
     assert_nil(d0.ok)
     assert_equal(3, d0.__size)
   end
@@ -283,7 +283,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     end
 
     raw = [1, 2].pack("Vv") + "\x99".b * 10 + [3, 4].pack("Vv") + "\x77".b * 10
-    arr = arr_klass.load(raw, false)
+    arr = arr_klass.load(raw, endian: :little)
     assert_equal([1, 3], arr.items.map(&:a))
     assert_equal([2, 4], arr.items.map(&:b))
     assert_equal(16, arr.items[0].__size)
@@ -291,12 +291,12 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal([6..15, 22..31], arr.__shape.gaps)
 
     dump_out = "".b
-    arr_klass.dump(arr, dump_out, false)
+    arr_klass.dump(arr, dump_out, endian: :little)
     assert_equal(32, dump_out.bytesize)
     assert_equal([1, 2].pack("Vv") + "\x00".b * 10 + [3, 4].pack("Vv") + "\x00".b * 10, dump_out)
 
     conv_out = "".b
-    arr_klass.convert(raw, conv_out, false, true)
+    arr_klass.convert(raw, conv_out, input_endian: :little, output_endian: :big)
     expected_conv = [1, 2].pack("Nn") + "\x99".b * 10 + [3, 4].pack("Nn") + "\x77".b * 10
     assert_equal(expected_conv, conv_out)
 
@@ -304,7 +304,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     empty_strided = Class.new(LibBin::Structure) do
       stride 12
     end
-    es = empty_strided.load("\x00".b * 12, false)
+    es = empty_strided.load("\x00".b * 12, endian: :little)
     sh = es.__shape
     assert_equal(12, sh.size)
     assert_equal([0..11], sh.gaps)
@@ -315,7 +315,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       uint32 :b
       stride 4
     end
-    assert_raises(RuntimeError) { silence_output { bad_stride.load("\x00".b * 8, false) } }
+    assert_raises(RuntimeError) { silence_output { bad_stride.load("\x00".b * 8, endian: :little) } }
 
     # Stride validation
     assert_raises(ArgumentError) { Class.new(LibBin::Structure) { stride 0 } }
@@ -337,7 +337,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     raw = "hi\x00XYZ\x00\x00" + "ABCD" + "ok\x00\x00\x00\x00" + "raw\x00ab" + "hello\x00" + [0x1234].pack("v")
     [raw, StringIO.new(raw), IO::Buffer.for(raw)].each do |input|
-      obj = klass.load(input, false)
+      obj = klass.load(input, endian: :little)
       assert_equal("hi", obj.fixed_pad)
       assert_equal("ABCD", obj.fixed_full)
       assert_equal("ok", obj.trimmed_opt)
@@ -346,16 +346,16 @@ class LibBinDslErgonomicsTest < Minitest::Test
       assert_equal(0x1234, obj.sentinel)
     end
 
-    obj = klass.load(raw, false)
+    obj = klass.load(raw, endian: :little)
     assert_equal(32, obj.__size)
 
     conv_out = "".b
-    klass.convert(raw, conv_out, false, true)
+    klass.convert(raw, conv_out, input_endian: :little, output_endian: :big)
     expected_conv = raw[0...-2] + [0x1234].pack("n")
     assert_equal(expected_conv, conv_out)
 
     dumped = "".b
-    klass.dump(obj, dumped, false)
+    klass.dump(obj, dumped, endian: :little)
     expected_dump = "hi\x00\x00\x00\x00\x00\x00" + "ABCD" + "ok\x00\x00\x00\x00" + "raw\x00ab" + "hello\x00" + [0x1234].pack("v")
     assert_equal(expected_dump, dumped)
   end
@@ -375,7 +375,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
              ("w\x00x\x00".encode(Encoding::UTF_16BE).b) +
              [0x7f].pack("C")
 
-    obj = klass.load(raw_le, false)
+    obj = klass.load(raw_le, endian: :little)
     assert_equal(sample, obj.stream_fixed)
     assert_equal(emoji, obj.le_nul)
     assert_equal("w\x00x\x00", obj.be_fixed)
@@ -384,7 +384,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     # Cross-endian convert: stream_fixed swaps LE->BE; le_nul stays LE; be_fixed stays BE
     conv_be = "".b
-    klass.convert(raw_le, conv_be, false, true)
+    klass.convert(raw_le, conv_be, input_endian: :little, output_endian: :big)
     expected_be = (sample.encode(Encoding::UTF_16BE).b + "\x00\x00") +
                   (emoji.encode(Encoding::UTF_16LE).b + "\x00\x00") +
                   ("w\x00x\x00".encode(Encoding::UTF_16BE).b) +
@@ -396,7 +396,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       utf16_le :s, 4
     end
     bad_tail = "Hi".encode(Encoding::UTF_16LE).b + "\x00\x00\x00\xd8".b
-    assert_equal("Hi", trim_klass.load(bad_tail, false).s)
+    assert_equal("Hi", trim_klass.load(bad_tail, endian: :little).s)
   end
 
   # ---------------------------------------------------------------------------
@@ -404,19 +404,19 @@ class LibBinDslErgonomicsTest < Minitest::Test
   # ---------------------------------------------------------------------------
   def test_bitfield_msb_per_field_signed_and_bool
     dec3n = Class.new(LibBin::Structure) do
-      bitfield :nrm, {
+      bitfield :nrm, :uint32, {
         pad: 2,
         z: { bits: 10, signed: true },
         y: { bits: 10, signed: true },
         x: { bits: 10, signed: true }
-      }, size: 32, bit_order: :msb
+      }, bit_order: :msb
 
-      bitfield :flags, {
+      bitfield :flags, :uint16, {
         active: :bool,
         mode: { bits: 3, signed: false },
         bias: { bits: 4, signed: true },
         locked: { type: :bool }
-      }, size: 16, bit_order: :lsb
+      }, bit_order: :lsb
     end
 
     # x = -1 (0x3ff), y = 511 (0x1ff), z = -512 (0x200), pad = 1 -> 01_1000000000_0111111111_1111111111
@@ -425,7 +425,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     word_flags = (1 << 0) | (5 << 1) | (0xd << 4) | (0 << 8) | 0xa000
     raw = [word_nrm, word_flags].pack("Vv")
 
-    obj = dec3n.load(raw, false)
+    obj = dec3n.load(raw, endian: :little)
     assert_equal(1, obj.nrm.pad)
     assert_equal(-512, obj.nrm.z)
     assert_equal(511, obj.nrm.y)
@@ -439,14 +439,14 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal(0xa000, obj.flags.__remainder)
 
     out = "".b
-    dec3n.dump(obj, out, false)
+    dec3n.dump(obj, out, endian: :little)
     assert_equal(raw, out)
 
     # __remainder masking in :msb mode keeps low unused bits
-    msb_part = Class.new(LibBin::Structure::Bitfield) do
-      set_type_size 16, false
-      set_bit_order :msb
-      set_map({ hi: 4, ok: :bool })
+    msb_part = Class.new(LibBin::Bitfield) do
+      self.type = :uint16
+      self.bit_order = :msb
+      self.map = { hi: 4, ok: :bool }
     end
     bf = msb_part.new
     bf.__remainder = 0xffff
@@ -454,10 +454,10 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     # Overflow check in :msb mode
     assert_raises(ArgumentError) do
-      Class.new(LibBin::Structure::Bitfield) do
-        set_type_size 8, false
-        set_bit_order :msb
-        set_map({ a: 5, b: 4 })
+      Class.new(LibBin::Bitfield) do
+        self.type = :uint8
+        self.bit_order = :msb
+        self.map = { a: 5, b: 4 }
       end
     end
   end
@@ -480,7 +480,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     assert_equal(12, record_klass.new.__size)
     raw = [-1, 2, 0, 1, 0, 0x3f800000].pack("s<ccS<S<V")
-    rec = record_klass.load(raw, false)
+    rec = record_klass.load(raw, endian: :little)
     assert_in_delta(1.0, rec.value, 1e-6)
     assert_equal(0x3f800000, rec.offset)
     assert_equal([], rec.__shape.overlaps)
@@ -488,11 +488,11 @@ class LibBinDslErgonomicsTest < Minitest::Test
     rec.value = 2.0
     assert_equal(0x40000000, rec.offset)
     dumped = "".b
-    record_klass.dump(rec, dumped, false)
+    record_klass.dump(rec, dumped, endian: :little)
     assert_equal([0x40000000].pack("V"), dumped[8, 4])
 
     conv = "".b
-    record_klass.convert(raw, conv, false, true)
+    record_klass.convert(raw, conv, input_endian: :little, output_endian: :big)
     assert_equal([0x3f800000].pack("N"), conv[8, 4])
 
     # Named union with nested Structure and array in-place mutation
@@ -508,7 +508,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       end
     end
 
-    o = outer.load([0x0102, 0x0304].pack("v2"), false)
+    o = outer.load([0x0102, 0x0304].pack("v2"), endian: :little)
     assert_equal(0x0102, o.u.pair.x)
     assert_equal(0x03040102, o.u.word)
     assert_equal([2, 1, 4, 3], o.u.bytes)
@@ -517,7 +517,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     o.u.pair.x = 0x5566
     assert_equal(0x03045566, o.u.word)
     out_be = "".b
-    outer.dump(o, out_be, true)
+    outer.dump(o, out_be, endian: :big)
     # Since pair was mutated, active was :pair, so BE dump swaps x and y as uint16_be!
     assert_equal([0x5566, 0x0304].pack("n2"), out_be)
   end
@@ -534,7 +534,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal(6, ptr_union.union_size)
 
     raw_u = [0x11223344, 0x5566].pack("V v")
-    u = ptr_union.load(raw_u, false)
+    u = ptr_union.load(raw_u, endian: :little)
     assert_equal(0x11223344, u.pmclass)
     assert_equal(0x5566, u.pmenum)
     assert_equal(0x11223344, u.btype)
@@ -543,7 +543,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal(0x11223344, u.pmclass)
     assert_equal(0x7788, u.pmenum)
     out_u = "".b
-    ptr_union.dump(u, out_u, true)
+    ptr_union.dump(u, out_u, endian: :big)
     assert_equal([0x11223344, 0x5566].pack("Vv"), raw_u)
     assert_equal([0x11223344, 0x7788].pack("Vv"), out_u)
 
@@ -567,7 +567,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     end
 
     raw_v1 = [1, 2, 100, 200].pack("C2 v2")
-    p1 = pkt.load(raw_v1, false)
+    p1 = pkt.load(raw_v1, endian: :little)
     assert_equal(1, p1.hdr.version)
     assert_nil(p1.ext_a)
     assert_nil(p1.ext_b)
@@ -575,7 +575,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal(["hdr.version", "hdr.flags", "entries[0].val", "entries[1].val"], p1.__shape.leaves.map(&:path))
 
     raw_v2 = [2, 1, 0x1234, 0x5678, 999].pack("C2 v3")
-    p2 = pkt.load(raw_v2, false)
+    p2 = pkt.load(raw_v2, endian: :little)
     assert_equal(0x1234, p2.ext_a)
     assert_equal(0x5678, p2.ext_b)
     assert_equal([999], p2.entries.map(&:val))
@@ -586,7 +586,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     refute_includes(p2.__shape.to_table, "__anon_")
 
     out_v2 = "".b
-    pkt.dump(p2, out_v2, false)
+    pkt.dump(p2, out_v2, endian: :little)
     assert_equal(raw_v2, out_v2)
 
     # 3. Nameless field / struct / union inclusion of factored classes + transitive embedding
@@ -612,8 +612,8 @@ class LibBinDslErgonomicsTest < Minitest::Test
     c.pmenum = 44
 
     c_out = "".b
-    container.dump(c, c_out, false)
-    c2 = container.load(c_out, false)
+    container.dump(c, c_out, endian: :little)
+    c2 = container.load(c_out, endian: :little)
     assert_equal(0xabcd, c2.magic)
     assert_equal(0x3f800000, c2.tag_i)
     assert_in_delta(1.0, c2.tag_f, 1e-6)
@@ -656,17 +656,17 @@ class LibBinDslErgonomicsTest < Minitest::Test
     assert_equal(4, pkt.fields[1].align)
 
     # kind == 0 -> body is nil (and skips alignment seek!)
-    p0 = pkt.load([0].pack("C"), false)
+    p0 = pkt.load([0].pack("C"), endian: :little)
     assert_nil(p0.body)
     assert_equal(1, p0.__size)
 
     # kind == 1 -> align 4 -> 3 bytes pad + uint16
-    p1 = pkt.load([1, 0, 0, 0, 0x2233].pack("C4v"), false)
+    p1 = pkt.load([1, 0, 0, 0, 0x2233].pack("C4v"), endian: :little)
     assert_equal(0x2233, p1.body)
     assert_equal(6, p1.__size)
 
     # kind == 3 (Range match) -> sub_b
-    p3 = pkt.load([3, 0, 0, 0, 0xdeadbeef].pack("C4V"), false)
+    p3 = pkt.load([3, 0, 0, 0, 0xdeadbeef].pack("C4V"), endian: :little)
     assert_equal(0xdeadbeef, p3.body.v)
 
     # No default raises when unmatched
@@ -674,7 +674,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       uint8 :tag
       choice :val, :tag, { 1 => :uint8 }
     end
-    assert_raises(RuntimeError) { silence_output { strict.load([9, 1].pack("C2"), false) } }
+    assert_raises(RuntimeError) { silence_output { strict.load([9, 1].pack("C2"), endian: :little) } }
 
     # Sequence of choices with offset + nil case must not seek on nil entries
     seq_pkt = Class.new(LibBin::Structure) do
@@ -688,7 +688,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
       }, count: 'n', sequence: true, offset: proc { offsets[__iterator] }
     end
     raw_seq = [2, 0, 1, 0xdeadbeef, 11, 0x1234].pack("C3V2v")
-    sq = seq_pkt.load(raw_seq, false)
+    sq = seq_pkt.load(raw_seq, endian: :little)
     assert_equal([nil, 0x1234], sq.items)
   end
 
@@ -722,7 +722,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     buf[20, 4] = [10, 20].pack("v2")
     buf[24, 4] = [0x3f800000].pack("V")
 
-    obj = pkt.load(buf, false)
+    obj = pkt.load(buf, endian: :little)
     sh = obj.__shape
 
     leaf_paths = sh.leaves.map(&:path)
@@ -772,7 +772,7 @@ class LibBinDslErgonomicsTest < Minitest::Test
     begin
       GC.stress = true
       2.times do
-        obj = klass.load(raw, false)
+        obj = klass.load(raw, endian: :little)
         assert_equal("abc", obj.name)
         assert_equal(99, obj.val)
       end

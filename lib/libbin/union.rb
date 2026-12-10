@@ -16,7 +16,7 @@ module LibBin
     def initialize
       super
       @__bytes = "\x00".b * self.class.union_size
-      @__big = LibBin::default_big?
+      @__big = (LibBin.default_endian == :big)
       @__active = nil
       @__dirty_field = nil
       @__dirty_val = nil
@@ -102,7 +102,7 @@ module LibBin
         return @__dirty_val if @__dirty_field.equal?(f)
         __flush_dirty
         val, consumed = __decode_field_value(f, @__bytes, @__big)
-        if val.is_a?(Structure) || val.is_a?(Structure::Bitfield) || val.is_a?(Array)
+        if val.is_a?(Structure) || val.is_a?(LibBin::Bitfield) || val.is_a?(Array)
           @__dirty_field = f
           @__dirty_val = val
           @__dirty_init_bytes = consumed
@@ -162,7 +162,7 @@ module LibBin
           base = sample_instance(t).__size
           f.length ? base * Integer(f.length) : base
         else
-          t.size(nil, 0, nil, nil, f.length)
+          t.size(nil, previous_offset: 0, length: f.length)
         end
       cnt = f.count ? Integer(f.count) : 1
       off = f.offset.is_a?(Integer) ? f.offset : 0
@@ -180,7 +180,7 @@ module LibBin
     end
 
     # Return the size of the union (or vector of unions).
-    def self.size(value = nil, offset = 0, parent = nil, index = nil, length = nil)
+    def self.size(value = nil, previous_offset: 0, length: nil, parent: nil, index: nil)
       sz = union_size
       return sz unless length
       len = Integer(length)
@@ -189,7 +189,7 @@ module LibBin
     end
 
     # Return a single contiguous shape covering the union (never overlapping member spans).
-    def self.shape(value = nil, previous_offset = 0, parent = nil, index = nil, kind = DataShape, length = nil)
+    def self.shape(value = nil, previous_offset: 0, kind: DataShape, length: nil, parent: nil, index: nil)
       previous_offset ||= 0
       kind ||= DataShape
       sz = union_size
@@ -210,32 +210,55 @@ module LibBin
     end
 
     # Instance shape delegate so Structure#__shape treats nested Union as one contiguous span.
-    def __shape(previous_offset = 0, parent = nil, index = nil, kind = DataShape)
-      self.class.shape(self, previous_offset, parent, index, kind)
+    def __shape(previous_offset: 0, parent: nil, index: nil, kind: DataShape)
+      self.class.shape(self, previous_offset: previous_offset, kind: kind, parent: parent, index: index)
     end
 
     # Load a union (or array of unions when +length+ is given).
-    def self.load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
-      ibig = input_big.nil? ? LibBin::default_big? : !!input_big
+    def self.load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
+      ibig = LibBin.resolve_endian_big(endian)
       sz = union_size
-      if length
+      if length == :eof
+        raw = Str.load(input, endian: endian, length: :eof, offset: offset, limit: limit, parent: parent, index: index)
+        return [] if sz == 0
+        cnt = raw.bytesize / sz
+        return cnt.times.collect do |i|
+          new.__init_from_raw(raw.byteslice(i * sz, sz), ibig)
+        end
+      elsif length
         len = Integer(length)
         raise ArgumentError, "length must be non-negative: #{len}" if len < 0
-        return [] if len == 0
-        raw = Str.load(input, ibig, parent, index, sz * len)
+        if len == 0 || sz == 0
+          Str.load(input, endian: endian, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
+          return Array.new(len) { new.__init_from_raw("".b, ibig) }
+        end
+        raw = Str.load(input, endian: endian, length: sz * len, offset: offset, limit: limit, parent: parent, index: index)
         return len.times.collect do |i|
           new.__init_from_raw(raw.byteslice(i * sz, sz), ibig)
         end
       end
-      raw = sz > 0 ? Str.load(input, ibig, parent, index, sz) : "".b
+      raw =
+        if sz > 0
+          Str.load(input, endian: endian, length: sz, offset: offset, limit: limit, parent: parent, index: index)
+        else
+          Str.load(input, endian: endian, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
+          "".b
+        end
       new.__init_from_raw(raw, ibig)
     end
 
     # Dump a union (or array of unions when +length+ is given).
-    def self.dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
-      obig = output_big.nil? ? LibBin::default_big? : !!output_big
+    def self.dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
+      obig = LibBin.resolve_endian_big(endian)
       sz = union_size
-      if length
+      if length == :eof
+        raise TypeError, "no implicit conversion of #{value.class} into Array" unless value.is_a?(Array)
+        if sz > 0 && !value.empty?
+          buf = "".b
+          value.each { |elem| buf << encode_instance(elem, obig, sz) }
+          Str.dump(buf, output, endian: endian, length: sz * value.length, parent: parent, index: index)
+        end
+      elsif length
         len = Integer(length)
         raise ArgumentError, "length must be non-negative: #{len}" if len < 0
         raise TypeError, "no implicit conversion of #{value.class} into Array" unless value.is_a?(Array)
@@ -243,21 +266,23 @@ module LibBin
         if sz > 0 && len > 0
           buf = "".b
           len.times { |i| buf << encode_instance(value[i], obig, sz) }
-          Str.dump(buf, output, obig, parent, index, sz * len)
+          Str.dump(buf, output, endian: endian, length: sz * len, parent: parent, index: index)
         end
       elsif sz > 0
         buf = encode_instance(value, obig, sz)
-        Str.dump(buf, output, obig, parent, index, sz)
+        Str.dump(buf, output, endian: endian, length: sz, parent: parent, index: index)
       end
       nil
     end
 
     # Convert a union between endiannesses.
-    def self.convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
-      ibig = input_big.nil? ? LibBin::default_big? : !!input_big
-      obig = output_big.nil? ? !ibig : !!output_big
-      val = load(input, ibig, parent, index, length)
-      dump(val, output, obig, parent, index, length)
+    def self.convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
+      ibig = LibBin.resolve_endian_big(input_endian)
+      obig = output_endian.nil? ? !ibig : LibBin.resolve_endian_big(output_endian)
+      endian_in = ibig ? :big : :little
+      endian_out = obig ? :big : :little
+      val = load(input, endian: endian_in, length: length, parent: parent, index: index)
+      dump(val, output, endian: endian_out, length: length, parent: parent, index: index)
       val
     end
 
