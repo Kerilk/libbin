@@ -1115,16 +1115,26 @@ static VALUE cStructure_unset_convert_state(VALUE self) {
   return cStructure_unset_state_mode(self, 2);
 }
 
-static VALUE cStructure_set_size_state(
-    VALUE self,
-    VALUE position,
-    VALUE parent,
-    VALUE index)
-{
+static VALUE cStructure_set_size_state(int argc, VALUE *argv, VALUE self) {
+  VALUE previous_offset = INT2FIX(0), parent = Qnil, index = Qnil, opts = Qnil;
+  rb_scan_args(argc, argv, "0:", &opts);
+  if (!NIL_P(opts)) {
+    static ID kw_ids[3];
+    if (!kw_ids[0]) {
+      kw_ids[0] = id_kw_previous_offset;
+      kw_ids[1] = id_kw_parent;
+      kw_ids[2] = id_kw_index;
+    }
+    VALUE kw_vals[3] = { Qundef, Qundef, Qundef };
+    rb_get_kwargs(opts, kw_ids, 0, 3, kw_vals);
+    if (kw_vals[0] != Qundef && !NIL_P(kw_vals[0])) previous_offset = kw_vals[0];
+    if (kw_vals[1] != Qundef) parent = kw_vals[1];
+    if (kw_vals[2] != Qundef) index = kw_vals[2];
+  }
   struct cStructure_state *data = cStructure_ensure_heap_state(self);
   data->__parent = parent;
   data->__index = index;
-  data->__position = position;
+  data->__position = previous_offset;
   data->__cur_position = data->__position;
   return Qnil;
 }
@@ -2969,7 +2979,11 @@ static VALUE cStructure_shape(int argc, VALUE *argv, VALUE self) {
     if (kw_vals[2] != Qundef) index = kw_vals[2];
     if (kw_vals[3] != Qundef && !NIL_P(kw_vals[3])) kind = kw_vals[3];
   }
-  rb_funcall(self, id___set_size_state, 3, previous_offset, parent, index);
+  VALUE size_kw = rb_hash_new();
+  rb_hash_aset(size_kw, ID2SYM(id_kw_previous_offset), previous_offset);
+  if (!NIL_P(parent)) rb_hash_aset(size_kw, ID2SYM(id_kw_parent), parent);
+  if (!NIL_P(index))  rb_hash_aset(size_kw, ID2SYM(id_kw_index), index);
+  rb_funcallv_kw(self, id___set_size_state, 1, &size_kw, RB_PASS_KEYWORDS);
   struct shape_body_args body_args = { self, kind, 0 };
   VALUE members = rb_ensure(cStructure_shape_body, (VALUE)&body_args, cStructure_shape_ensure, self);
   long has_members = RARRAY_LEN(rb_funcall(rb_funcall(members, id_values, 0), id_compact, 0)) > 0;
@@ -3781,22 +3795,22 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__unset_convert_state", cStructure_unset_convert_state, 0);
   /**
-   * @overload __set_size_state(position, parent, index)
+   * @overload __set_size_state(previous_offset: 0, parent: nil, index: nil)
    *   Set attributes for computing size or shape
-   *   @param position [Integer] The position of the field
+   *   @param previous_offset [Integer] The base position of the field
    *   @param parent [nil,Structure] the parent if it exists, nil otherwise
    *   @param index [nil,Integer] the index if the structure is repeated, nil otherwise
    *   @return [nil]
    *   @example
-   *     # Orignal Ruby implementation
-   *     def __set_size_state(position, parent, index)
+   *     # Original Ruby implementation
+   *     def __set_size_state(previous_offset: 0, parent: nil, index: nil)
    *       __parent = parent
    *       __index = index
-   *       __position = position
+   *       __position = previous_offset
    *       __cur_position = __position
    *     end
    */
-  rb_define_method(cStructure, "__set_size_state", cStructure_set_size_state, 3);
+  rb_define_method(cStructure, "__set_size_state", cStructure_set_size_state, -1);
   /**
    * Unset attributes after size or shape computation
    * @return [nil]
@@ -4174,7 +4188,7 @@ static void define_cStructure(void) {
    *       vs = vs.each_with_index.collect do |v, it|
    *         __iterator = it
    *         if __decode_dynamic_conditions(field)
-   *           sh = __type::shape(v, __cur_position, self, it, kind, __length)
+   *           sh = __type.shape(v, previous_offset: __cur_position, kind: kind, length: __length, parent: self, index: it)
    *           __cur_position = sh.last + 1 if sh.last && sh.last >= 0
    *           sh
    *         end
@@ -4328,17 +4342,17 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__convert", cStructure_convert, -1);
   /**
-   * @overload __shape(offset = 0, parent = nil, index = nil, kind = DataShape)
+   * @overload __shape(previous_offset: 0, parent: nil, index: nil, kind: DataShape)
    *   Return the shape of the structure.
-   *   @param offset [Integer] the base position of the field
+   *   @param previous_offset [Integer] the base position of the field
    *   @param parent [Structure] if given, the parent of the structure
-   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
-   *   @param kind [Class] the kind of structure to create
-   *   @return [kind] the the shape of the structure
+   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank of this structure
+   *   @param kind [Class] the kind of shape object to create
+   *   @return [kind, nil] the shape of the structure
    *   @example
    *     # Original Ruby implementation
-   *     def __shape(previous_offset = 0, parent = nil, index = nil, kind = DataShape)
-   *       __set_size_state(previous_offset, parent, index)
+   *     def __shape(previous_offset: 0, parent: nil, index: nil, kind: DataShape)
+   *       __set_size_state(previous_offset: previous_offset, parent: parent, index: index)
    *       members = __shape_fields(kind)
    *       __unset_size_state
    *       return nil if members.values.compact.size <= 0
@@ -4348,96 +4362,99 @@ static void define_cStructure(void) {
   rb_define_method(cStructure, "__shape", cStructure_shape, -1);
 
   /**
-   * @overload load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+   * @overload load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
    *   Load a structure from +input+.
-   *   @param input [IO] the stream to load the structure from
-   *   @param input_big [Boolean] the endianness of +input+
+   *   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to load the structure from
+   *   @param endian [:little, :big, nil] the endianness of +input+ (defaults to class endian or {LibBin.default_endian})
+   *   @param length [Integer, :eof, nil] if given, the length of the vector of structures (or +:eof+)
+   *   @param offset [Integer, nil] optional byte offset to seek/slice before loading
+   *   @param limit [Integer, nil] optional hard byte limit enforced for the read
    *   @param parent [Structure] if given, the parent of the structure
-   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
-   *   @param length [Integer] if given, the length of the vector of structure
-   *   @return [Structure,Array<Structure>] a new strcuture, or
+   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank of this structure
+   *   @return [Structure, Array<Structure>] a new structure, or
    *     an array of structures if length was specified
    *   @example
    *     # Original Ruby implementation
-   *     def self.load(input, input_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+   *     def self.load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
    *       if length
    *         length.times.collect {
-   *           self.new.__load(input, input_big, parent, index)
+   *           self.new.__load(input, endian: endian, parent: parent, index: index)
    *         }
    *       else
-   *         self.new.__load(input, input_big, parent, index)
+   *         self.new.__load(input, endian: endian, parent: parent, index: index)
    *       end
    *     end
    */
   rb_define_singleton_method(cStructure, "load", cStructure_singl_load, -1);
   /**
-   * @overload dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+   * @overload dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
    *   Dump a structure to +output+.
-   *   @param value [Structure,Array<Structure>] the value of structure to dump
-   *   @param output [IO] the stream to dump the structure to
-   *   @param output_big [Boolean] the endianness of +output+
+   *   @param value [Structure, Array<Structure>] the structure or array of structures to dump
+   *   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to dump the structure to
+   *   @param endian [:little, :big, nil] the endianness of +output+ (defaults to class endian or {LibBin.default_endian})
+   *   @param length [Integer, nil] if given, the length of the vector of structures
    *   @param parent [Structure] if given, the parent of the structure
-   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
-   *   @param length [Integer] if given, the length of the vector of structure
-   *   @return [Structure,Array<Structure>] +value+
+   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank of this structure
+   *   @return [Structure, Array<Structure>] +value+
    *   @example
    *     # Original Ruby implementation
-   *     def self.dump(value, output, output_big = LibBin::default_big?, parent = nil, index = nil, length = nil)
+   *     def self.dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
    *       if length
    *         length.times.each { |i|
-   *           value[i].__dump(output, output_big, parent, index)
+   *           value[i].__dump(output, endian: endian, parent: parent, index: index)
    *         }
    *         value
    *       else
-   *         value.__dump(output, output_big, parent, index)
+   *         value.__dump(output, endian: endian, parent: parent, index: index)
    *       end
-   *     end   */
+   *     end
+   */
   rb_define_singleton_method(cStructure, "dump", cStructure_singl_dump, -1);
   /**
-   * @overload convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
+   * @overload convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
    *   Convert a structure by loading it from +input+ and
    *   dumping it to +output+. Returns the loaded structure.
-   *   @param input [IO] the stream to load the structure from
-   *   @param output [IO] the stream to dump the structure to
-   *   @param input_big [Boolean] the endianness of +input+
-   *   @param output_big [Boolean] the endianness of +output+
+   *   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to load the structure from
+   *   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to dump the structure to
+   *   @param input_endian [:little, :big, nil] the endianness of +input+
+   *   @param output_endian [:little, :big, nil] the endianness of +output+ (defaults to opposite of input)
+   *   @param length [Integer, :eof, nil] if given, the length of the vector of structures (or +:eof+)
    *   @param parent [Structure] if given, the parent of the structure
-   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
-   *   @param length [Integer] if given, the length of the vector of structure
-   *   @return [Structure,Array<Structure>] a new strcuture, or
+   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank of this structure
+   *   @return [Structure, Array<Structure>] a new structure, or
    *     an array of structures if length was specified
    *   @example
    *     # Original Ruby implementation
-   *     def self.convert(input, output, input_big = LibBin::default_big?, output_big = !input_big, parent = nil, index = nil, length = nil)
+   *     def self.convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
    *       if length
    *         length.times.collect {
-   *           self.new.__convert(input, output, input_big, output_big, parent, index)
+   *           self.new.__convert(input, output, input_endian: input_endian, output_endian: output_endian, parent: parent, index: index)
    *         }
    *       else
-   *         self.new.__convert(input, output, input_big, output_big, parent, index)
+   *         self.new.__convert(input, output, input_endian: input_endian, output_endian: output_endian, parent: parent, index: index)
    *       end
    *     end
    */
   rb_define_singleton_method(cStructure, "convert", cStructure_singl_convert, -1);
   /**
-   * @overload shape(value, offset = 0, parent = nil, index = nil, kind = DataShape, length = nil)
+   * @overload shape(value = nil, previous_offset: 0, kind: DataShape, length: nil, parent: nil, index: nil)
    *   Return the shape of the value.
-   *   @param value [Structure,Array<Structure>] the value of structure to get the shape of
-   *   @param offset [Integer] the base position of the field
+   *   @param value [Structure, Array<Structure>, nil] the structure value to get the shape of
+   *   @param previous_offset [Integer] the base position of the field
+   *   @param kind [Class] the kind of shape object to create
+   *   @param length [Integer, :eof, nil] if given, the length of the vector of structures
    *   @param parent [Structure] if given, the parent of the structure
-   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
-   *   @param kind [Class] the kind of structure to create
-   *   @param length [Integer] if given, the length of the vector of structure
-   *   @return [kind] the the shape of the structure
+   *   @param index [Integer] if given, the structure is repeated and +index+ is the rank of this structure
+   *   @return [kind, nil] the shape of the structure
    *   @example
    *     # Original Ruby implementation
-   *     def self.shape(value, previous_offset = 0, parent = nil, index = nil, kind = DataShape, length = nil)
+   *     def self.shape(value = nil, previous_offset: 0, kind: DataShape, length: nil, parent: nil, index: nil)
    *       if length
    *         kind.new(length.times.collect { |i|
-   *           value[i].__shape(previous_offset, parent, index, kind)
+   *           value[i].__shape(previous_offset: previous_offset, parent: parent, index: index, kind: kind)
    *         })
    *       else
-   *         value.__shape(previous_offset, parent, index, kind)
+   *         value.__shape(previous_offset: previous_offset, parent: parent, index: index, kind: kind)
    *       end
    *     end
    */

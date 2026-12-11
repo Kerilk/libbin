@@ -286,14 +286,7 @@ module LibBin
       val
     end
 
-    # Return +true+ for big-endian, +false+ for little-endian, or +nil+ if unset.
-    # @return [Boolean, nil]
-    def self.endian_big
-      defined?(@__endian) ? @__endian : nil
-    end
-
     class << self
-      alias set_always_align always_align=
       attr_reader :fields
     end
 

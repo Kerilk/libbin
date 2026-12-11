@@ -52,7 +52,6 @@ class TestV22Features < Minitest::Test
     end
 
     assert_equal :little, parent_cls.endian
-    assert_equal false, parent_cls.endian_big
     assert_equal :little, sub_child.endian
     assert_nil Class.new(parent_cls) { endian nil }.endian
 
