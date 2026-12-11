@@ -1155,7 +1155,8 @@ static VALUE cStructure_decode_expression(VALUE self, VALUE expression) {
   return cStructure_decode_expression_ctx(self, data ? data->active_ctx : NULL, expression);
 }
 
-static inline void cStructure_raise_validation_error(VALUE msg, ptrdiff_t field_start) {
+NORETURN(static void cStructure_raise_validation_error(VALUE msg, ptrdiff_t field_start));
+static void cStructure_raise_validation_error(VALUE msg, ptrdiff_t field_start) {
   VALUE exc = rb_exc_new_str(eLibBinValidationError, msg);
   if (field_start >= 0)
     rb_ivar_set(exc, id_ivar_offset, LL2NUM(field_start));
