@@ -381,16 +381,14 @@ class TestV22Features < Minitest::Test
         assert_equal decoded_le, be_cls.load(dumped_be)
       end
 
-      if BigDecimal.method_defined?(:precs)
-        assert_equal Flt::IEEE_binary80.from(bd).to_bytes.bytes.pack("C*"),
-                     (+"").b.tap { |b| LibBin::Structure::Float80_LE.dump(bd, b) }
-        assert_equal Flt::IEEE_binary80_BE.from(bd).to_bytes.bytes.pack("C*"),
-                     (+"").b.tap { |b| LibBin::Structure::Float80_BE.dump(bd, b) }
-        assert_equal Flt::IEEE_binary128.from(bd).to_bytes.bytes.pack("C*"),
-                     (+"").b.tap { |b| LibBin::Structure::Float128_LE.dump(bd, b) }
-        assert_equal Flt::IEEE_binary128_BE.from(bd).to_bytes.bytes.pack("C*"),
-                     (+"").b.tap { |b| LibBin::Structure::Float128_BE.dump(bd, b) }
-      end
+      assert_equal Flt::IEEE_binary80.from(s).to_bytes.bytes.pack("C*"),
+                   (+"").b.tap { |b| LibBin::Structure::Float80_LE.dump(bd, b) }
+      assert_equal Flt::IEEE_binary80_BE.from(s).to_bytes.bytes.pack("C*"),
+                   (+"").b.tap { |b| LibBin::Structure::Float80_BE.dump(bd, b) }
+      assert_equal Flt::IEEE_binary128.from(s).to_bytes.bytes.pack("C*"),
+                   (+"").b.tap { |b| LibBin::Structure::Float128_LE.dump(bd, b) }
+      assert_equal Flt::IEEE_binary128_BE.from(s).to_bytes.bytes.pack("C*"),
+                   (+"").b.tap { |b| LibBin::Structure::Float128_BE.dump(bd, b) }
     end
 
     # Extreme exponents & subnormals beyond float-formats' Ruby 3.2 support
