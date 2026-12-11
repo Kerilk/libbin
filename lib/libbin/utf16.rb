@@ -74,7 +74,7 @@ module LibBin
         # Convert a UTF-16 string between endiannesses while copying from +input+ to +output+.
         def convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
           ibig = resolve_big(input_endian)
-          obig = fixed_big.nil? ? (output_endian.nil? ? !ibig : LibBin.resolve_endian_big(output_endian)) : fixed_big
+          obig = fixed_big.nil? ? (output_endian.nil? ? !ibig : (LibBin.resolve_endian(output_endian) == :big)) : fixed_big
           raw, terminated = read_raw(input, ibig, parent, length)
           out_bytes = ibig == obig ? raw : swap_utf16_bytes(raw)
           endian_sym = obig ? :big : :little
@@ -97,7 +97,7 @@ module LibBin
 
         def resolve_big(endian)
           return fixed_big unless fixed_big.nil?
-          LibBin.resolve_endian_big(endian)
+          LibBin.resolve_endian(endian) == :big
         end
 
         def encoding_for(big)

@@ -229,7 +229,8 @@ class LibBinFastPathsTest < Minitest::Test
         sub.instance_variable_set(:@fields, @fields.dup)
       end
       def __load(input, endian: nil, parent: nil, index: nil)
-        __set_load_state(input, !LibBin.resolve_endian_big(endian), parent, index)
+        flipped = LibBin.resolve_endian(endian) == :big ? :little : :big
+        __set_load_state(input, endian: flipped, parent: parent, index: index)
         __load_fields
         __unset_load_state
         self
@@ -247,9 +248,9 @@ class LibBinFastPathsTest < Minitest::Test
       uint16 :val
       attr_accessor :children
       def __dump(output, endian: nil, parent: nil, index: nil)
-        __set_dump_state(output, LibBin.resolve_endian_big(endian), parent, index)
+        __set_dump_state(output, endian: endian, parent: parent, index: index)
         __dump_fields
-        (@children || []).each { |c| c.__dump(output, endian: endian, parent: self) }
+        (@children || []).each { |c| c.__dump(output, endian: __output_endian, parent: self) }
         __unset_dump_state
         self
       end

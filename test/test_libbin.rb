@@ -680,16 +680,14 @@ class LibBinTest < Minitest::Test
       end
 
       def __convert(input, output, input_endian: nil, output_endian: nil, parent: nil, index: nil, level: 1)
-        input_big = LibBin.resolve_endian_big(input_endian)
-        output_big = output_endian.nil? ? !input_big : LibBin.resolve_endian_big(output_endian)
-        __set_convert_state(input, output, input_big, output_big, parent, index)
+        __set_convert_state(input, output, input_endian: input_endian, output_endian: output_endian, parent: parent, index: index)
         __convert_fields
         if level == 1
           @second_levels = []
           @offsets.each { |o|
             if o != -1
               t = self.class::new
-              t.__convert(input, output, input_endian: input_endian, output_endian: output_endian, parent: self, index: nil, level: level+1)
+              t.__convert(input, output, input_endian: __input_endian, output_endian: __output_endian, parent: self, index: nil, level: level+1)
               @second_levels.push t
             end
           }
@@ -698,7 +696,7 @@ class LibBinTest < Minitest::Test
             l.offsets.each { |o|
               if o != -1
                 t = self.class::new
-                t.__convert(input, output, input_endian: input_endian, output_endian: output_endian, parent: self, index: nil, level: level+2)
+                t.__convert(input, output, input_endian: __input_endian, output_endian: __output_endian, parent: self, index: nil, level: level+2)
                 @third_levels.push t
               end
             }
@@ -712,15 +710,14 @@ class LibBinTest < Minitest::Test
       end
 
       def __load(input, endian: nil, parent: nil, index: nil, level: 1)
-        input_big = LibBin.resolve_endian_big(endian)
-        __set_load_state(input, input_big, parent, index)
+        __set_load_state(input, endian: endian, parent: parent, index: index)
         __load_fields
         if level == 1
           @second_levels = []
           @offsets.each { |o|
             if o != -1
               t = self.class::new
-              t.__load(input, endian: endian, parent: self, index: nil, level: level+1)
+              t.__load(input, endian: __input_endian, parent: self, index: nil, level: level+1)
               @second_levels.push t
             end
           }
@@ -729,7 +726,7 @@ class LibBinTest < Minitest::Test
             l.offsets.each { |o|
               if o != -1
                 t = self.class::new
-                t.__load(input, endian: endian, parent: self, index: nil, level: level+2)
+                t.__load(input, endian: __input_endian, parent: self, index: nil, level: level+2)
                 @third_levels.push t
               end
             }
@@ -743,17 +740,16 @@ class LibBinTest < Minitest::Test
       end
 
       def __dump(output, endian: nil, parent: nil, index: nil, level: 1)
-        output_big = LibBin.resolve_endian_big(endian)
-        __set_dump_state(output, output_big, parent, index)
+        __set_dump_state(output, endian: endian, parent: parent, index: index)
         __dump_fields
         if @second_levels
           @second_levels.each { |e|
-            e.__dump(output, endian: endian, parent: self, index: nil, level: level+1)
+            e.__dump(output, endian: __output_endian, parent: self, index: nil, level: level+1)
           }
         end
         if @third_levels
           @third_levels.each { |e|
-            e.__dump(output, endian: endian, parent: self, index: nil, level: level+2)
+            e.__dump(output, endian: __output_endian, parent: self, index: nil, level: level+2)
           }
         end
         __unset_dump_state

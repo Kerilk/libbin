@@ -459,8 +459,6 @@ CREATE_STRUCT_STATE_ACCESSORS(position)
 CREATE_STRUCT_STATE_ACCESSORS(cur_position)
 CREATE_STRUCT_STATE_ACCESSORS(input)
 CREATE_STRUCT_STATE_ACCESSORS(output)
-CREATE_STRUCT_STATE_ACCESSORS(input_big)
-CREATE_STRUCT_STATE_ACCESSORS(output_big)
 
 CREATE_STRUCT_STATE_ACCESSORS(offset)
 CREATE_STRUCT_STATE_ACCESSORS(condition)
@@ -486,6 +484,59 @@ static ID id___set_convert_state, id___unset_convert_state;
 static ID id___convert_field, id___convert_fields, id_convert, id___convert;
 static ID id___set_size_state, id___unset_size_state;
 static ID id___shape_field, id___shape_fields, id_shape, id___shape;
+
+static inline VALUE libbin_resolve_big(VALUE klass, VALUE explicit_endian) {
+  if (explicit_endian == sym_little)
+    return Qfalse;
+  if (explicit_endian == sym_big)
+    return Qtrue;
+  if (!NIL_P(explicit_endian) && explicit_endian != Qundef)
+    rb_raise(rb_eArgError, "endian must be :little, :big, or nil (got %+" PRIsVALUE ")", explicit_endian);
+  VALUE cls_big = rb_attr_get(klass, id___endian);
+  if (!NIL_P(cls_big))
+    return cls_big;
+  return libbin_default_big() ? Qtrue : Qfalse;
+}
+
+static inline VALUE libbin_big_to_endian_sym(VALUE big_val) {
+  if (NIL_P(big_val))
+    return Qnil;
+  return RTEST(big_val) ? sym_big : sym_little;
+}
+
+static inline VALUE libbin_endian_sym_to_big_or_nil(VALUE val) {
+  if (NIL_P(val))
+    return Qnil;
+  if (val == sym_little)
+    return Qfalse;
+  if (val == sym_big)
+    return Qtrue;
+  rb_raise(rb_eArgError, "endian must be :little, :big, or nil (got %+" PRIsVALUE ")", val);
+}
+
+static VALUE cStructure_get_input_endian(VALUE self) {
+  struct cStructure_state *data = cStructure_state_ptr(self);
+  return data ? libbin_big_to_endian_sym(data->__input_big) : Qnil;
+}
+
+static VALUE cStructure_set_input_endian(VALUE self, VALUE val) {
+  VALUE big = libbin_endian_sym_to_big_or_nil(val);
+  struct cStructure_state *data = cStructure_ensure_heap_state(self);
+  data->__input_big = big;
+  return val;
+}
+
+static VALUE cStructure_get_output_endian(VALUE self) {
+  struct cStructure_state *data = cStructure_state_ptr(self);
+  return data ? libbin_big_to_endian_sym(data->__output_big) : Qnil;
+}
+
+static VALUE cStructure_set_output_endian(VALUE self, VALUE val) {
+  VALUE big = libbin_endian_sym_to_big_or_nil(val);
+  struct cStructure_state *data = cStructure_ensure_heap_state(self);
+  data->__output_big = big;
+  return val;
+}
 
 /* Override detection bitmask for Structure subclasses */
 #define LIBBIN_OVR_INIT           (1u << 0)
@@ -988,15 +1039,29 @@ static inline void libbin_ctx_pop_frame(libbin_ctx_t *ctx, size_t depth) {
     ctx->frame_depth = depth;
 }
 
-static VALUE cStructure_set_convert_state(
-    VALUE self,
-    VALUE input,
-    VALUE output,
-    VALUE input_big,
-    VALUE output_big,
-    VALUE parent,
-    VALUE index)
-{
+static VALUE cStructure_set_convert_state(int argc, VALUE *argv, VALUE self) {
+  VALUE input, output, input_endian = Qnil, output_endian = Qnil, parent = Qnil, index = Qnil, opts = Qnil;
+  rb_scan_args(argc, argv, "2:", &input, &output, &opts);
+  if (!NIL_P(opts)) {
+    static ID kw_ids[4];
+    if (!kw_ids[0]) {
+      kw_ids[0] = id_kw_input_endian;
+      kw_ids[1] = id_kw_output_endian;
+      kw_ids[2] = id_kw_parent;
+      kw_ids[3] = id_kw_index;
+    }
+    VALUE kw_vals[4] = { Qundef, Qundef, Qundef, Qundef };
+    rb_get_kwargs(opts, kw_ids, 0, 4, kw_vals);
+    if (kw_vals[0] != Qundef) input_endian = kw_vals[0];
+    if (kw_vals[1] != Qundef) output_endian = kw_vals[1];
+    if (kw_vals[2] != Qundef) parent = kw_vals[2];
+    if (kw_vals[3] != Qundef) index = kw_vals[3];
+  }
+  VALUE klass = rb_obj_class(self);
+  VALUE input_big = libbin_resolve_big(klass, input_endian);
+  VALUE output_big = NIL_P(output_endian)
+    ? (RTEST(input_big) ? Qfalse : Qtrue)
+    : libbin_resolve_big(klass, output_endian);
   struct cStructure_state *data = cStructure_ensure_heap_state(self);
   data->__input = input;
   data->__output = output;
@@ -1080,13 +1145,23 @@ static VALUE cStructure_unset_size_state(VALUE self) {
   return Qnil;
 }
 
-static VALUE cStructure_set_load_state(
-    VALUE self,
-    VALUE input,
-    VALUE input_big,
-    VALUE parent,
-    VALUE index)
-{
+static VALUE cStructure_set_load_state(int argc, VALUE *argv, VALUE self) {
+  VALUE input, endian = Qnil, parent = Qnil, index = Qnil, opts = Qnil;
+  rb_scan_args(argc, argv, "1:", &input, &opts);
+  if (!NIL_P(opts)) {
+    static ID kw_ids[3];
+    if (!kw_ids[0]) {
+      kw_ids[0] = id_kw_endian;
+      kw_ids[1] = id_kw_parent;
+      kw_ids[2] = id_kw_index;
+    }
+    VALUE kw_vals[3] = { Qundef, Qundef, Qundef };
+    rb_get_kwargs(opts, kw_ids, 0, 3, kw_vals);
+    if (kw_vals[0] != Qundef) endian = kw_vals[0];
+    if (kw_vals[1] != Qundef) parent = kw_vals[1];
+    if (kw_vals[2] != Qundef) index = kw_vals[2];
+  }
+  VALUE input_big = libbin_resolve_big(rb_obj_class(self), endian);
   struct cStructure_state *data = cStructure_ensure_heap_state(self);
   data->__input = input;
   data->__input_big = input_big;
@@ -1110,13 +1185,23 @@ static VALUE cStructure_unset_load_state(VALUE self) {
   return cStructure_unset_state_mode(self, 0);
 }
 
-static VALUE cStructure_set_dump_state(
-    VALUE self,
-    VALUE output,
-    VALUE output_big,
-    VALUE parent,
-    VALUE index)
-{
+static VALUE cStructure_set_dump_state(int argc, VALUE *argv, VALUE self) {
+  VALUE output, endian = Qnil, parent = Qnil, index = Qnil, opts = Qnil;
+  rb_scan_args(argc, argv, "1:", &output, &opts);
+  if (!NIL_P(opts)) {
+    static ID kw_ids[3];
+    if (!kw_ids[0]) {
+      kw_ids[0] = id_kw_endian;
+      kw_ids[1] = id_kw_parent;
+      kw_ids[2] = id_kw_index;
+    }
+    VALUE kw_vals[3] = { Qundef, Qundef, Qundef };
+    rb_get_kwargs(opts, kw_ids, 0, 3, kw_vals);
+    if (kw_vals[0] != Qundef) endian = kw_vals[0];
+    if (kw_vals[1] != Qundef) parent = kw_vals[1];
+    if (kw_vals[2] != Qundef) index = kw_vals[2];
+  }
+  VALUE output_big = libbin_resolve_big(rb_obj_class(self), endian);
   struct cStructure_state *data = cStructure_ensure_heap_state(self);
   data->__output = output;
   data->__output_big = output_big;
@@ -1364,25 +1449,6 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
 static VALUE cStructure_singl_load_ctx(VALUE klass, libbin_ctx_t *ctx, VALUE input_big, VALUE parent, VALUE index, VALUE length, uint32_t flags);
 static VALUE cStructure_singl_dump_ctx(VALUE klass, VALUE value, libbin_ctx_t *ctx, VALUE output_big, VALUE parent, VALUE index, VALUE length, uint32_t flags);
 static VALUE cStructure_singl_convert_ctx(VALUE klass, libbin_ctx_t *ctx, VALUE input_big, VALUE output_big, VALUE parent, VALUE index, VALUE length, uint32_t flags);
-
-static inline VALUE libbin_resolve_big(VALUE klass, VALUE explicit_endian) {
-  if (explicit_endian == sym_little)
-    return Qfalse;
-  if (explicit_endian == sym_big)
-    return Qtrue;
-  if (!NIL_P(explicit_endian) && explicit_endian != Qundef)
-    rb_raise(rb_eArgError, "endian must be :little, :big, or nil (got %+" PRIsVALUE ")", explicit_endian);
-  VALUE cls_big = rb_attr_get(klass, id___endian);
-  if (!NIL_P(cls_big))
-    return cls_big;
-  return libbin_default_big() ? Qtrue : Qfalse;
-}
-
-static inline VALUE libbin_big_to_endian_sym(VALUE big_val) {
-  if (NIL_P(big_val))
-    return Qnil;
-  return RTEST(big_val) ? sym_big : sym_little;
-}
 
 static inline VALUE libbin_leaf_value_load(struct cField_data *fd, libbin_io_t *io, int ibig, VALUE length) {
   if (fd->leaf_kind == LEAF_SCALAR)
@@ -2471,6 +2537,34 @@ static inline VALUE libbin_call_inst_shape_kw(VALUE obj, VALUE prev_off, VALUE p
   return rb_funcallv_kw(obj, id___shape, 1, &kw, RB_PASS_KEYWORDS);
 }
 
+static inline VALUE libbin_call_set_load_state_kw(VALUE obj, VALUE input, VALUE input_big, VALUE parent, VALUE index) {
+  VALUE kw = rb_hash_new();
+  rb_hash_aset(kw, ID2SYM(id_kw_endian), libbin_big_to_endian_sym(input_big));
+  if (!NIL_P(parent)) rb_hash_aset(kw, ID2SYM(id_kw_parent), parent);
+  if (!NIL_P(index))  rb_hash_aset(kw, ID2SYM(id_kw_index), index);
+  VALUE argv[2] = { input, kw };
+  return rb_funcallv_kw(obj, id___set_load_state, 2, argv, RB_PASS_KEYWORDS);
+}
+
+static inline VALUE libbin_call_set_dump_state_kw(VALUE obj, VALUE output, VALUE output_big, VALUE parent, VALUE index) {
+  VALUE kw = rb_hash_new();
+  rb_hash_aset(kw, ID2SYM(id_kw_endian), libbin_big_to_endian_sym(output_big));
+  if (!NIL_P(parent)) rb_hash_aset(kw, ID2SYM(id_kw_parent), parent);
+  if (!NIL_P(index))  rb_hash_aset(kw, ID2SYM(id_kw_index), index);
+  VALUE argv[2] = { output, kw };
+  return rb_funcallv_kw(obj, id___set_dump_state, 2, argv, RB_PASS_KEYWORDS);
+}
+
+static inline VALUE libbin_call_set_convert_state_kw(VALUE obj, VALUE input, VALUE output, VALUE input_big, VALUE output_big, VALUE parent, VALUE index) {
+  VALUE kw = rb_hash_new();
+  rb_hash_aset(kw, ID2SYM(id_kw_input_endian), libbin_big_to_endian_sym(input_big));
+  rb_hash_aset(kw, ID2SYM(id_kw_output_endian), libbin_big_to_endian_sym(output_big));
+  if (!NIL_P(parent)) rb_hash_aset(kw, ID2SYM(id_kw_parent), parent);
+  if (!NIL_P(index))  rb_hash_aset(kw, ID2SYM(id_kw_index), index);
+  VALUE argv[3] = { input, output, kw };
+  return rb_funcallv_kw(obj, id___set_convert_state, 3, argv, RB_PASS_KEYWORDS);
+}
+
 struct deep_state_args {
   VALUE self;
   libbin_ctx_t *ctx;
@@ -2736,7 +2830,7 @@ static VALUE cStructure_load(int argc, VALUE *argv, VALUE self) {
     rb_ensure(top_inst_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
     return self;
   }
-  rb_funcall(self, id___set_load_state, 4, input, input_big, parent, index);
+  libbin_call_set_load_state_kw(self, input, input_big, parent, index);
   rb_ensure(cStructure_load_body, self, cStructure_load_ensure, self);
   return self;
 }
@@ -2782,7 +2876,7 @@ static VALUE cStructure_dump(int argc, VALUE *argv, VALUE self) {
     rb_ensure(top_inst_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
     return self;
   }
-  rb_funcall(self, id___set_dump_state, 4, output, output_big, parent, index);
+  libbin_call_set_dump_state_kw(self, output, output_big, parent, index);
   rb_ensure(cStructure_dump_body, self, cStructure_dump_ensure, self);
   return self;
 }
@@ -2833,7 +2927,7 @@ static VALUE cStructure_convert(int argc, VALUE *argv, VALUE self) {
     rb_ensure(top_inst_rescue_wrapper, (VALUE)&args, libbin_ctx_ensure, (VALUE)&ctx);
     return self;
   }
-  rb_funcall(self, id___set_convert_state, 6, input, output, input_big, output_big, parent, index);
+  libbin_call_set_convert_state_kw(self, input, output, input_big, output_big, parent, index);
   rb_ensure(cStructure_convert_body, self, cStructure_convert_ensure, self);
   return self;
 }
@@ -3632,8 +3726,10 @@ static void define_cStructure(void) {
   DEFINE_STRUCT_STATE_ACCESSORS(cur_position);
   DEFINE_STRUCT_STATE_ACCESSORS(input);
   DEFINE_STRUCT_STATE_ACCESSORS(output);
-  DEFINE_STRUCT_STATE_ACCESSORS(input_big);
-  DEFINE_STRUCT_STATE_ACCESSORS(output_big);
+  rb_define_method(cStructure, "__input_endian", cStructure_get_input_endian, 0);
+  rb_define_method(cStructure, "__input_endian=", cStructure_set_input_endian, 1);
+  rb_define_method(cStructure, "__output_endian", cStructure_get_output_endian, 0);
+  rb_define_method(cStructure, "__output_endian=", cStructure_set_output_endian, 1);
 
   DEFINE_STRUCT_STATE_ACCESSORS(offset);
   DEFINE_STRUCT_STATE_ACCESSORS(condition);
@@ -3644,20 +3740,20 @@ static void define_cStructure(void) {
   DEFINE_STRUCT_STATE_ACCESSORS(value);
 
   /**
-   * @overload __set_convert_state(input, output, input_big, output_big, parent, index)
+   * @overload __set_convert_state(input, output, input_endian: nil, output_endian: nil, parent: nil, index: nil)
    *   Set attributes for conversion
-   *   @param input [IO] the stream to read data from
-   *   @param output [IO] the stream to write data to
-   *   @param input_big [Boolean] str endianness of +input+
-   *   @param output_big [Boolean] str endianness of +output+
+   *   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to read data from
+   *   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to write data to
+   *   @param input_endian [:little, :big, nil] endianness of +input+
+   *   @param output_endian [:little, :big, nil] endianness of +output+ (defaults to opposite of +input_endian+)
    *   @param parent [nil,Structure] the parent if it exists, nil otherwise
    *   @param index [nil,Integer] the index if the structure is repeated, nil otherwise
    *   @return [nil]
    *   @example
-   *     # Orignal Ruby implementation
-   *     def __set_convert_state(input, output, input_big, output_big, parent, index)
-   *       __input_big = input_big
-   *       __output_big = output_big
+   *     # Original Ruby implementation
+   *     def __set_convert_state(input, output, input_endian: nil, output_endian: nil, parent: nil, index: nil)
+   *       __input_endian = input_endian || self.class.endian || LibBin.default_endian
+   *       __output_endian = output_endian || (__input_endian == :big ? :little : :big)
    *       __input = input
    *       __output = output
    *       __parent = parent
@@ -3666,15 +3762,15 @@ static void define_cStructure(void) {
    *       __cur_position = __position
    *     end
    */
-  rb_define_method(cStructure, "__set_convert_state", cStructure_set_convert_state, 6);
+  rb_define_method(cStructure, "__set_convert_state", cStructure_set_convert_state, -1);
   /**
    * Unset attributes after conversion.
    * @return [nil]
    * @example
-   *   # Orignal Ruby implementation
+   *   # Original Ruby implementation
    *   def __unset_convert_state
-   *     __input_big = nil
-   *     __output_big = nil
+   *     __input_endian = nil
+   *     __output_endian = nil
    *     __input = nil
    *     __output = nil
    *     __parent = nil
@@ -3715,17 +3811,17 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__unset_size_state", cStructure_unset_size_state, 0);
   /**
-   * @overload __set_load_state(input, input_big, parent, index)
+   * @overload __set_load_state(input, endian: nil, parent: nil, index: nil)
    *   Set attributes for loading
-   *   @param input [IO] the stream to read data from
-   *   @param input_big [Boolean] str endianness of +input+
+   *   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to read data from
+   *   @param endian [:little, :big, nil] endianness of +input+
    *   @param parent [nil,Structure] the parent if it exists, nil otherwise
    *   @param index [nil,Integer] the index if the structure is repeated, nil otherwise
    *   @return [nil]
    *   @example
-   *     # Orignal Ruby implementation
-   *     def __set_load_state(input, input_big, parent, index)
-   *       __input_big = input_big
+   *     # Original Ruby implementation
+   *     def __set_load_state(input, endian: nil, parent: nil, index: nil)
+   *       __input_endian = endian || self.class.endian || LibBin.default_endian
    *       __input = input
    *       __parent = parent
    *       __index = index
@@ -3733,14 +3829,14 @@ static void define_cStructure(void) {
    *       __cur_position = __position
    *     end
    */
-  rb_define_method(cStructure, "__set_load_state", cStructure_set_load_state, 4);
+  rb_define_method(cStructure, "__set_load_state", cStructure_set_load_state, -1);
   /**
    * Unset attributes after loading
    * @return [nil]
    * @example
-   *   # Orignal Ruby implementation
+   *   # Original Ruby implementation
    *   def __unset_load_state
-   *     __input_big = nil
+   *     __input_endian = nil
    *     __input = nil
    *     __parent = nil
    *     __index = nil
@@ -3750,17 +3846,17 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__unset_load_state", cStructure_unset_load_state, 0);
   /**
-   * @overload __set_dump_state(output, output_big, parent, index)
+   * @overload __set_dump_state(output, endian: nil, parent: nil, index: nil)
    *   Set attributes for dumping
-   *   @param output [IO] the stream to write data to
-   *   @param output_big [Boolean] str endianness of +output+
+   *   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to write data to
+   *   @param endian [:little, :big, nil] endianness of +output+
    *   @param parent [nil,Structure] the parent if it exists, nil otherwise
    *   @param index [nil,Integer] the index if the structure is repeated, nil otherwise
    *   @return [nil]
    *   @example
-   *     # Orignal Ruby implementation
-   *     def __set_dump_state(output, output_big, parent, index)
-   *       __output_big = output_big
+   *     # Original Ruby implementation
+   *     def __set_dump_state(output, endian: nil, parent: nil, index: nil)
+   *       __output_endian = endian || self.class.endian || LibBin.default_endian
    *       __output = output
    *       __parent = parent
    *       __index = index
@@ -3768,14 +3864,14 @@ static void define_cStructure(void) {
    *       __cur_position = __position
    *     end
    */
-  rb_define_method(cStructure, "__set_dump_state", cStructure_set_dump_state, 4);
+  rb_define_method(cStructure, "__set_dump_state", cStructure_set_dump_state, -1);
   /**
    * Unset attributes after dumping
    * @return [nil]
    * @example
-   *   # Orignal Ruby implementation
+   *   # Original Ruby implementation
    *   def __unset_dump_state
-   *     __output_big = nil
+   *     __output_endian = nil
    *     __output = nil
    *     __parent = nil
    *     __index = nil
@@ -4004,7 +4100,7 @@ static void define_cStructure(void) {
    *       vs = __count.times.collect do |it|
    *         __iterator = it
    *         if __decode_dynamic_conditions(field)
-   *           __value = __type::convert(__input, __output, __input_big, __output_big, self, it, __length)
+   *           __value = __type::convert(__input, __output, input_endian: __input_endian, output_endian: __output_endian, parent: self, index: it, length: __length)
    *           __decode_expect(field.expect, __value)
    *         else
    *           nil
@@ -4028,7 +4124,7 @@ static void define_cStructure(void) {
    *       vs = __count.times.collect do |it|
    *         __iterator = it
    *         if __decode_dynamic_conditions(field)
-   *           __value = __type::load(__input, __input_big, self, it, __length)
+   *           __value = __type::load(__input, endian: __input_endian, parent: self, index: it, length: __length)
    *           __decode_expect(field.expect, __value)
    *         else
    *           nil
@@ -4056,7 +4152,7 @@ static void define_cStructure(void) {
    *         if __decode_dynamic_conditions(field)
    *           __value = vs[it]
    *           __decode_expect(field.expect, __value)
-   *           __type::dump(__value, __output, __output_big, self, it, __length)
+   *           __type::dump(__value, __output, endian: __output_endian, parent: self, index: it, length: __length)
    *         end
    *       end
    *       __restore_context
@@ -4175,17 +4271,17 @@ static void define_cStructure(void) {
   rb_define_method(cStructure, "__shape_fields", cStructure_shape_fields, 1);
 
   /**
-   * @overload __load(input, input_big, parent = nil, index = nil)
+   * @overload __load(input, endian: nil, parent: nil, index: nil)
    *   Fill in the structure by loading it from +input+.
-   *   @param input [IO] the stream to load the structure from
-   *   @param input_big [Boolean] the endianness of +input+
+   *   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to load the structure from
+   *   @param endian [:little, :big, nil] the endianness of +input+
    *   @param parent [Structure] if given, the parent of the structure
    *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
    *   @return [Structure] self
    *   @example
    *     # Original Ruby implementation
-   *     def __load(input, input_big, parent = nil, index = nil)
-   *       __set_load_state(input, input_big, parent, index)
+   *     def __load(input, endian: nil, parent: nil, index: nil)
+   *       __set_load_state(input, endian: endian, parent: parent, index: index)
    *       __load_fields
    *       __unset_load_state
    *       self
@@ -4193,17 +4289,17 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__load", cStructure_load, -1);
   /**
-   * @overload __dump(output, output_big, parent = nil, index = nil)
+   * @overload __dump(output, endian: nil, parent: nil, index: nil)
    *   Dump the structure to +output+.
-   *   @param output [IO] the stream to dump the structure to
-   *   @param output_big [Boolean] the endianness of +output+
+   *   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to dump the structure to
+   *   @param endian [:little, :big, nil] the endianness of +output+
    *   @param parent [Structure] if given, the parent of the structure
    *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
    *   @return [Structure] self
    *   @example
    *     # Original Ruby implementation
-   *     def __dump(output, output_big, parent = nil, index = nil)
-   *       __set_dump_state(output, output_big, parent, index)
+   *     def __dump(output, endian: nil, parent: nil, index: nil)
+   *       __set_dump_state(output, endian: endian, parent: parent, index: index)
    *       __dump_fields
    *       __unset_dump_state
    *       self
@@ -4211,20 +4307,20 @@ static void define_cStructure(void) {
    */
   rb_define_method(cStructure, "__dump", cStructure_dump, -1);
   /**
-   * @overload __convert(input, output, input_big, output_big, parent = nil, index = nil)
+   * @overload __convert(input, output, input_endian: nil, output_endian: nil, parent: nil, index: nil)
    *   Fill in the structure by loading it from +input+ and
    *   dumping it to +output+.
-   *   @param input [IO] the stream to load the structure from
-   *   @param output [IO] the stream to dump the structure to
-   *   @param input_big [Boolean] the endianness of +input+
-   *   @param output_big [Boolean] the endianness of +output+
+   *   @param input [IO, String, StringIO, IO::Buffer] the stream or buffer to load the structure from
+   *   @param output [IO, String, StringIO, IO::Buffer] the stream or buffer to dump the structure to
+   *   @param input_endian [:little, :big, nil] the endianness of +input+
+   *   @param output_endian [:little, :big, nil] the endianness of +output+
    *   @param parent [Structure] if given, the parent of the structure
    *   @param index [Integer] if given, the structure is repeated and +index+ is the rank this structure
    *   @return [Structure] self
    *   @example
    *     # Original Ruby implementation
-   *     def __convert(input, output, input_big, output_big, parent = nil, index = nil)
-   *       __set_convert_state(input, output, input_big, output_big, parent, index)
+   *     def __convert(input, output, input_endian: nil, output_endian: nil, parent: nil, index: nil)
+   *       __set_convert_state(input, output, input_endian: input_endian, output_endian: output_endian, parent: parent, index: index)
    *       __convert_fields
    *       __unset_convert_state
    *       self
