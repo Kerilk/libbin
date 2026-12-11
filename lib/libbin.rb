@@ -10,9 +10,28 @@ module LibBin
   OUTPUT_SILENT = :__libbin_output_silent
   private_constant :DEFAULT_ENDIAN, :OUTPUT_SILENT
 
+  if Fiber.respond_to?(:[])
+    def self.fiber_local_get(key)
+      Fiber[key]
+    end
+
+    def self.fiber_local_set(key, val)
+      Fiber[key] = val
+    end
+  else
+    def self.fiber_local_get(key)
+      Thread.current[key]
+    end
+
+    def self.fiber_local_set(key, val)
+      Thread.current[key] = val
+    end
+  end
+  private_class_method :fiber_local_get, :fiber_local_set
+
   # Returns the current Fiber-local default endianness (+:little+ or +:big+).
   def self.default_endian
-    val = Fiber[:libbin_endian]
+    val = fiber_local_get(:libbin_endian)
     val.nil? ? DEFAULT_ENDIAN : val
   end
 
@@ -20,7 +39,7 @@ module LibBin
   def self.default_endian=(val)
     case val
     when :little, :big, nil
-      Fiber[:libbin_endian] = val
+      fiber_local_set(:libbin_endian, val)
     else
       raise ArgumentError, "endian must be :little, :big, or nil (got #{val.inspect})"
     end
@@ -29,7 +48,7 @@ module LibBin
 
   # Returns the current Fiber-local error output stream (defaults to +$stderr+).
   def self.output
-    val = Fiber[:libbin_output]
+    val = fiber_local_get(:libbin_output)
     return $stderr if val.nil?
     return nil if val.equal?(OUTPUT_SILENT)
     val
@@ -38,26 +57,26 @@ module LibBin
   # Sets the current Fiber-local error output stream (+nil+ silences reporting).
   def self.output=(val)
     stored = val.nil? ? OUTPUT_SILENT : (val.equal?($stderr) ? nil : val)
-    Fiber[:libbin_output] = stored
+    fiber_local_set(:libbin_output, stored)
     val
   end
 
   # Temporarily overrides {LibBin.default_endian} for the duration of the given block.
   def self.with_endian(endian)
-    prev = Fiber[:libbin_endian]
+    prev = fiber_local_get(:libbin_endian)
     self.default_endian = endian
     yield
   ensure
-    Fiber[:libbin_endian] = prev
+    fiber_local_set(:libbin_endian, prev)
   end
 
   # Temporarily overrides {LibBin.output} for the duration of the given block.
   def self.with_output(io)
-    prev = Fiber[:libbin_output]
+    prev = fiber_local_get(:libbin_output)
     self.output = io
     yield
   ensure
-    Fiber[:libbin_output] = prev
+    fiber_local_set(:libbin_output, prev)
   end
 
   # Resolves an endianness option (+:little+, +:big+, or +nil+) to a boolean (+true+ for big-endian).

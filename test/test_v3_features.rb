@@ -444,19 +444,25 @@ class LibBinV3FeaturesTest < Minitest::Test
     obj = root.load(raw, endian: :little)
 
     idle_empty_size = ObjectSpace.memsize_of(leaf.new)
-    assert_equal(40, idle_empty_size) if [nil].pack("p").bytesize == 8
+    heap_state_inst = leaf.new
+    heap_state_inst.__position = 0
+    state_overhead = ObjectSpace.memsize_of(heap_state_inst) - idle_empty_size
+    assert_operator(state_overhead, :>=, 64)
+
     idle_wrapper_inst = chain[1].new
     idle_wrapper_inst.inner = leaf.new
-    idle_1ivar_size = ObjectSpace.memsize_of(idle_wrapper_inst)
-    assert_equal(56, idle_1ivar_size) if [nil].pack("p").bytesize == 8
+    idle_wrapper_size = ObjectSpace.memsize_of(idle_wrapper_inst)
+    idle_leaf_inst = leaf.new
+    idle_leaf_inst.val = 0x4242
+    idle_leaf_size = ObjectSpace.memsize_of(idle_leaf_inst)
 
     # Walk all 19 levels verifying values & zero residual C state memsize
     cur = obj
     18.times do
-      assert_equal(idle_1ivar_size, ObjectSpace.memsize_of(cur))
+      assert_equal(idle_wrapper_size, ObjectSpace.memsize_of(cur))
       cur = cur.inner
     end
-    assert_equal(idle_1ivar_size, ObjectSpace.memsize_of(cur))
+    assert_equal(idle_leaf_size, ObjectSpace.memsize_of(cur))
     assert_equal(0x4242, cur.val)
 
     dumped = "".b
@@ -468,21 +474,24 @@ class LibBinV3FeaturesTest < Minitest::Test
 
     cur = obj
     18.times do
-      assert_equal(idle_1ivar_size, ObjectSpace.memsize_of(cur))
+      assert_equal(idle_wrapper_size, ObjectSpace.memsize_of(cur))
       cur = cur.inner
     end
-    assert_equal(idle_1ivar_size, ObjectSpace.memsize_of(cur))
+    assert_equal(idle_leaf_size, ObjectSpace.memsize_of(cur))
 
     # Exception mid-load cleans up transient state back to idle memsize (zero C state)
     boom_klass = Class.new(LibBin::Structure) do
       uint16 :first
       uint32 :failing
     end
+    idle_boom = boom_klass.new
+    idle_boom.first = 1
+    idle_boom_size = ObjectSpace.memsize_of(idle_boom)
     partial = boom_klass.new
     silence_output do
       assert_raises(LibBin::EOFError) { partial.__load("\x01\x02\x03".b, endian: :little) }
     end
-    assert_equal(idle_1ivar_size, ObjectSpace.memsize_of(partial))
+    assert_equal(idle_boom_size, ObjectSpace.memsize_of(partial))
 
     # GC.compact invoked mid-load inside a proc/offset callback
     compact_klass = Class.new(LibBin::Structure) do
@@ -499,5 +508,42 @@ class LibBinV3FeaturesTest < Minitest::Test
     manual_3 = compact_klass.new
     manual_3.a = 1; manual_3.b = 2; manual_3.c = 3
     assert_equal(ObjectSpace.memsize_of(manual_3), ObjectSpace.memsize_of(cobj))
+  end
+
+  def test_raising_error_output_detaches_inline_stack_state
+    klass = Class.new(LibBin::Structure) do
+      uint16 :a
+      uint32 :b, condition: 'a == 1'
+    end
+
+    failing_output = Object.new
+    def failing_output.print(*)
+      raise "output write failed"
+    end
+
+    idle = klass.new
+    idle.a = 1
+    idle_size = ObjectSpace.memsize_of(idle)
+
+    partial = klass.new
+    LibBin.with_output(failing_output) do
+      err = assert_raises(RuntimeError) do
+        partial.__load([1, 2].pack("vv"), endian: :little)
+      end
+      assert_equal("output write failed", err.message)
+      assert_equal(idle_size, ObjectSpace.memsize_of(partial))
+
+      10.times do
+        err2 = assert_raises(RuntimeError) do
+          klass.load([1, 2].pack("vv"), endian: :little)
+        end
+        assert_equal("output write failed", err2.message)
+      end
+    end
+
+    GC.start
+    GC.compact if GC.respond_to?(:compact)
+    assert_equal(1, partial.a)
+    assert_equal(idle_size, ObjectSpace.memsize_of(partial))
   end
 end
