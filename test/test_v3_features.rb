@@ -8,22 +8,31 @@ class LibBinV3FeaturesTest < Minitest::Test
   # ---------------------------------------------------------------------------
   def test_endianness_api_and_removed_legacy_methods
     assert_equal(:little, LibBin.default_endian)
-    assert_equal(false, LibBin.resolve_endian_big(nil))
-    assert_equal(false, LibBin.resolve_endian_big(:little))
-    assert_equal(true, LibBin.resolve_endian_big(:big))
+    assert_equal(:little, LibBin.resolve_endian)
+    assert_equal(:little, LibBin.resolve_endian(nil))
+    assert_equal(:little, LibBin.resolve_endian(:little))
+    assert_equal(:big, LibBin.resolve_endian(:big))
 
-    assert_raises(ArgumentError) { LibBin.resolve_endian_big(:middle) }
-    assert_raises(ArgumentError) { LibBin.resolve_endian_big(true) }
+    assert_raises(ArgumentError) { LibBin.resolve_endian(:middle) }
+    assert_raises(ArgumentError) { LibBin.resolve_endian(true) }
     assert_raises(ArgumentError) { LibBin.default_endian = :invalid }
     assert_raises(ArgumentError) { LibBin.with_endian(:invalid) {} }
 
     assert_equal(false, LibBin.respond_to?(:big))
     assert_equal(false, LibBin.respond_to?(:big=))
     assert_equal(false, LibBin.respond_to?(:default_big?))
+    assert_equal(false, LibBin.respond_to?(:resolve_endian_big))
+
+    assert_equal(false, LibBin::Structure.method_defined?(:__input_big))
+    assert_equal(false, LibBin::Structure.method_defined?(:__input_big=))
+    assert_equal(false, LibBin::Structure.method_defined?(:__output_big))
+    assert_equal(false, LibBin::Structure.method_defined?(:__output_big=))
+    assert_equal(true, LibBin::Structure.method_defined?(:__input_endian))
+    assert_equal(true, LibBin::Structure.method_defined?(:__output_endian))
 
     LibBin.with_endian(:big) do
       assert_equal(:big, LibBin.default_endian)
-      assert_equal(true, LibBin.resolve_endian_big(nil))
+      assert_equal(:big, LibBin.resolve_endian(nil))
       assert_equal(0x12345678, LibBin::UInt32.load("\x12\x34\x56\x78".b))
 
       LibBin.with_endian(:little) do
@@ -34,6 +43,48 @@ class LibBinV3FeaturesTest < Minitest::Test
       assert_equal(:big, LibBin.default_endian)
     end
     assert_equal(:little, LibBin.default_endian)
+
+    # __set_*_state accept :little/:big/:nil keywords, respect class-level endian,
+    # expose __input_endian/__output_endian, and reject booleans
+    big_cls = Class.new(LibBin::Structure) do
+      endian :big
+      uint16 :v
+    end
+    st = big_cls.new
+    assert_raises(ArgumentError) { st.__set_load_state("\x00\x01".b, endian: true) }
+    assert_raises(ArgumentError) { st.__set_dump_state("".b, endian: false) }
+    assert_raises(ArgumentError) { st.__set_convert_state("\x00\x01".b, "".b, input_endian: true) }
+    assert_raises(ArgumentError) { st.__input_endian = true }
+    assert_raises(ArgumentError) { st.__output_endian = false }
+
+    st.__set_load_state("\x01\x02".b)
+    assert_equal(:big, st.__input_endian)
+    st.__unset_load_state
+    assert_nil(st.__input_endian)
+
+    out_buf = "".b
+    st.__set_dump_state(out_buf)
+    assert_equal(:big, st.__output_endian)
+    st.__unset_dump_state
+    assert_nil(st.__output_endian)
+
+    st.__set_convert_state("\x01\x02".b, "".b)
+    assert_equal(:big, st.__input_endian)
+    assert_equal(:little, st.__output_endian)
+    st.__unset_convert_state
+    assert_nil(st.__input_endian)
+    assert_nil(st.__output_endian)
+
+    # Union with class-level endian respects it when endian: is omitted
+    big_union = Class.new(LibBin::Union) do
+      endian :big
+      uint16 :u
+    end
+    u_inst = big_union.load([0x1234].pack("n"))
+    assert_equal(0x1234, u_inst.u)
+    u_out = "".b
+    big_union.dump(u_inst, u_out)
+    assert_equal([0x1234].pack("n"), u_out)
 
     begin
       LibBin.default_endian = :big

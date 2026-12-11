@@ -79,12 +79,13 @@ module LibBin
     fiber_local_set(:libbin_output, prev)
   end
 
-  # Resolves an endianness option (+:little+, +:big+, or +nil+) to a boolean (+true+ for big-endian).
-  def self.resolve_endian_big(endian)
+  # Resolves and validates an endianness option (+:little+, +:big+, or +nil+ for {default_endian}).
+  # @param endian [:little, :big, nil]
+  # @return [:little, :big]
+  def self.resolve_endian(endian = nil)
     e = endian.nil? ? default_endian : endian
     case e
-    when :little then false
-    when :big then true
+    when :little, :big then e
     else
       raise ArgumentError, "endian must be :little, :big, or nil (got #{endian.inspect})"
     end
@@ -133,8 +134,8 @@ module LibBin
     #   attr_reader :__cur_position
     #   attr_reader :__input
     #   attr_reader :__output
-    #   attr_reader :__input_big
-    #   attr_reader :__output_big
+    #   attr_reader :__input_endian
+    #   attr_reader :__output_endian
     #   attr_reader :__iterator
     #
     #   # @method __dump_fields

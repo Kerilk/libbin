@@ -22,7 +22,7 @@ module LibBin
         end
 
         def load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
-          big = endian_override.nil? ? LibBin.resolve_endian_big(endian) : endian_override
+          big = endian_override.nil? ? (LibBin.resolve_endian(endian) == :big) : endian_override
           sz = byte_size
           if length == :eof
             raw = Str.load(input, endian: endian, length: :eof, offset: offset, limit: limit, parent: parent, index: index)
@@ -43,7 +43,7 @@ module LibBin
         end
 
         def dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
-          big = endian_override.nil? ? LibBin.resolve_endian_big(endian) : endian_override
+          big = endian_override.nil? ? (LibBin.resolve_endian(endian) == :big) : endian_override
           endian_sym = big ? :big : :little
           if length == :eof
             buf = +""
@@ -65,8 +65,8 @@ module LibBin
         end
 
         def convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
-          ibig = endian_override.nil? ? LibBin.resolve_endian_big(input_endian) : endian_override
-          obig = endian_override.nil? ? (output_endian.nil? ? !ibig : LibBin.resolve_endian_big(output_endian)) : endian_override
+          ibig = endian_override.nil? ? (LibBin.resolve_endian(input_endian) == :big) : endian_override
+          obig = endian_override.nil? ? (output_endian.nil? ? !ibig : (LibBin.resolve_endian(output_endian) == :big)) : endian_override
           val = load(input, endian: ibig ? :big : :little, length: length, parent: parent, index: index)
           dump(val, output, endian: obig ? :big : :little, length: length, parent: parent, index: index)
           val

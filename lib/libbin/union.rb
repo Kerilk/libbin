@@ -216,10 +216,11 @@ module LibBin
 
     # Load a union (or array of unions when +length+ is given).
     def self.load(input, endian: nil, length: nil, offset: nil, limit: nil, parent: nil, index: nil)
-      ibig = LibBin.resolve_endian_big(endian)
+      endian_sym = resolve_union_endian(endian)
+      ibig = (endian_sym == :big)
       sz = union_size
       if length == :eof
-        raw = Str.load(input, endian: endian, length: :eof, offset: offset, limit: limit, parent: parent, index: index)
+        raw = Str.load(input, endian: endian_sym, length: :eof, offset: offset, limit: limit, parent: parent, index: index)
         return [] if sz == 0
         cnt = raw.bytesize / sz
         return cnt.times.collect do |i|
@@ -229,19 +230,19 @@ module LibBin
         len = Integer(length)
         raise ArgumentError, "length must be non-negative: #{len}" if len < 0
         if len == 0 || sz == 0
-          Str.load(input, endian: endian, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
+          Str.load(input, endian: endian_sym, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
           return Array.new(len) { new.__init_from_raw("".b, ibig) }
         end
-        raw = Str.load(input, endian: endian, length: sz * len, offset: offset, limit: limit, parent: parent, index: index)
+        raw = Str.load(input, endian: endian_sym, length: sz * len, offset: offset, limit: limit, parent: parent, index: index)
         return len.times.collect do |i|
           new.__init_from_raw(raw.byteslice(i * sz, sz), ibig)
         end
       end
       raw =
         if sz > 0
-          Str.load(input, endian: endian, length: sz, offset: offset, limit: limit, parent: parent, index: index)
+          Str.load(input, endian: endian_sym, length: sz, offset: offset, limit: limit, parent: parent, index: index)
         else
-          Str.load(input, endian: endian, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
+          Str.load(input, endian: endian_sym, length: 0, offset: offset, limit: limit, parent: parent, index: index) if offset || limit
           "".b
         end
       new.__init_from_raw(raw, ibig)
@@ -249,14 +250,15 @@ module LibBin
 
     # Dump a union (or array of unions when +length+ is given).
     def self.dump(value, output, endian: nil, length: nil, parent: nil, index: nil)
-      obig = LibBin.resolve_endian_big(endian)
+      endian_sym = resolve_union_endian(endian)
+      obig = (endian_sym == :big)
       sz = union_size
       if length == :eof
         raise TypeError, "no implicit conversion of #{value.class} into Array" unless value.is_a?(Array)
         if sz > 0 && !value.empty?
           buf = "".b
           value.each { |elem| buf << encode_instance(elem, obig, sz) }
-          Str.dump(buf, output, endian: endian, length: sz * value.length, parent: parent, index: index)
+          Str.dump(buf, output, endian: endian_sym, length: sz * value.length, parent: parent, index: index)
         end
       elsif length
         len = Integer(length)
@@ -266,25 +268,29 @@ module LibBin
         if sz > 0 && len > 0
           buf = "".b
           len.times { |i| buf << encode_instance(value[i], obig, sz) }
-          Str.dump(buf, output, endian: endian, length: sz * len, parent: parent, index: index)
+          Str.dump(buf, output, endian: endian_sym, length: sz * len, parent: parent, index: index)
         end
       elsif sz > 0
         buf = encode_instance(value, obig, sz)
-        Str.dump(buf, output, endian: endian, length: sz, parent: parent, index: index)
+        Str.dump(buf, output, endian: endian_sym, length: sz, parent: parent, index: index)
       end
       nil
     end
 
     # Convert a union between endiannesses.
     def self.convert(input, output, input_endian: nil, output_endian: nil, length: nil, parent: nil, index: nil)
-      ibig = LibBin.resolve_endian_big(input_endian)
-      obig = output_endian.nil? ? !ibig : LibBin.resolve_endian_big(output_endian)
-      endian_in = ibig ? :big : :little
-      endian_out = obig ? :big : :little
+      endian_in = resolve_union_endian(input_endian)
+      endian_out = output_endian.nil? ? (endian_in == :big ? :little : :big) : resolve_union_endian(output_endian)
       val = load(input, endian: endian_in, length: length, parent: parent, index: index)
       dump(val, output, endian: endian_out, length: length, parent: parent, index: index)
       val
     end
+
+    def self.resolve_union_endian(endian)
+      return LibBin.resolve_endian(endian) unless endian.nil?
+      self.endian || LibBin.default_endian
+    end
+    private_class_method :resolve_union_endian
 
     def self.encode_instance(val, obig, sz)
       return "\x00".b * sz if val.nil?
@@ -309,7 +315,7 @@ module LibBin
 
     def __decode_field_value(f, bytes, big)
       sio = StringIO.new(bytes)
-      __set_load_state(sio, big, nil, nil)
+      __set_load_state(sio, endian: big ? :big : :little)
       begin
         val = __load_field(f)
         [val, bytes.byteslice(0, sio.pos)]
@@ -320,7 +326,7 @@ module LibBin
 
     def __encode_field_bytes(f, val, big)
       sio = StringIO.new("".b)
-      __set_dump_state(sio, big, nil, nil)
+      __set_dump_state(sio, endian: big ? :big : :little)
       begin
         __dump_field(val, f)
       ensure
