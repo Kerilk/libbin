@@ -22,6 +22,8 @@ class LibBinV3FeaturesTest < Minitest::Test
     assert_equal(false, LibBin.respond_to?(:big=))
     assert_equal(false, LibBin.respond_to?(:default_big?))
     assert_equal(false, LibBin.respond_to?(:resolve_endian_big))
+    assert_equal(false, LibBin::Structure.respond_to?(:endian_big))
+    assert_equal(false, LibBin::Structure.respond_to?(:set_always_align))
 
     assert_equal(false, LibBin::Structure.method_defined?(:__input_big))
     assert_equal(false, LibBin::Structure.method_defined?(:__input_big=))
@@ -74,6 +76,13 @@ class LibBinV3FeaturesTest < Minitest::Test
     st.__unset_convert_state
     assert_nil(st.__input_endian)
     assert_nil(st.__output_endian)
+
+    st.__set_size_state(previous_offset: 12, parent: nil, index: 3)
+    assert_equal(12, st.__position)
+    assert_equal(3, st.__index)
+    st.__unset_size_state
+    assert_nil(st.__position)
+    assert_nil(st.__index)
 
     # Union with class-level endian respects it when endian: is omitted
     big_union = Class.new(LibBin::Union) do

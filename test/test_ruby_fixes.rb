@@ -68,18 +68,15 @@ class LibBinRubyFixesTest < Minitest::Test
     assert_equal(0, unaligned.always_align)
     assert_equal(0, unaligned.align)
 
-    legacy = Class.new(LibBin::Structure) do
+    aligned = Class.new(LibBin::Structure) do
       uint32 :a, align: true
-      set_always_align(true)
+      always_align true
     end
-    assert_equal(4, legacy.always_align)
+    assert_equal(4, aligned.always_align)
 
     [0, -4, 3, 6].each do |bad|
       assert_raises(RuntimeError) do
         Class.new(LibBin::Structure) { always_align(bad) }
-      end
-      assert_raises(RuntimeError) do
-        Class.new(LibBin::Structure) { set_always_align(bad) }
       end
       assert_raises(RuntimeError) do
         Class.new(LibBin::Structure) { uint32 :a, align: bad }

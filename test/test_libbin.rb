@@ -936,7 +936,7 @@ class LibBinTest < Minitest::Test
     a2 = Class::new(LibBin::Structure) do
       int16 :a
       uint32 :b, align: true
-      set_always_align(true)
+      always_align true
     end
     a3 = Class::new(LibBin::Structure) do
       field :a, a1
