@@ -192,10 +192,23 @@ module LibBin
       align
     end
 
-    # Set the structure as needing to always be aligned
-    # @param align [true, Integer] if true use the fields' maximum alignment
+    ALWAYS_ALIGN_UNSET = Object.new.freeze
+    private_constant :ALWAYS_ALIGN_UNSET
+
+    # Get or set whether this structure always aligns to its alignment boundary.
+    # @param val [true, Integer, false, nil] if +true+, uses the fields' maximum alignment;
+    #   an Integer power of 2 sets an explicit alignment; +false+/+nil+ disables it.
+    # @return [Integer, false, nil, self] current setting when called with no arguments, or +self+ when setting.
+    def self.always_align(val = ALWAYS_ALIGN_UNSET)
+      return (defined?(@always_align) ? @always_align : nil) if val.equal?(ALWAYS_ALIGN_UNSET)
+      self.always_align = val
+      self
+    end
+
+    # Set the structure as needing to always be aligned.
+    # @param align [true, Integer, false, nil] if true use the fields' maximum alignment
     # @return align
-    def self.set_always_align(align)
+    def self.always_align=(align)
       if align == true
         @always_align = @fields.collect(&:align).select { |v| v }.max || 0
       else
@@ -279,8 +292,7 @@ module LibBin
     end
 
     class << self
-      alias always_align= set_always_align
-      attr_reader :always_align
+      alias set_always_align always_align=
       attr_reader :fields
     end
 

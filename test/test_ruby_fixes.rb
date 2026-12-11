@@ -60,15 +60,24 @@ class LibBinRubyFixesTest < Minitest::Test
     assert_equal(0xfe000000, s3.part32.__remainder)
   end
 
-  def test_set_always_align_and_alignment_validation
+  def test_always_align_and_alignment_validation
     unaligned = Class.new(LibBin::Structure) do
       uint16 :a
-      set_always_align(true)
+      always_align true
     end
     assert_equal(0, unaligned.always_align)
     assert_equal(0, unaligned.align)
 
+    legacy = Class.new(LibBin::Structure) do
+      uint32 :a, align: true
+      set_always_align(true)
+    end
+    assert_equal(4, legacy.always_align)
+
     [0, -4, 3, 6].each do |bad|
+      assert_raises(RuntimeError) do
+        Class.new(LibBin::Structure) { always_align(bad) }
+      end
       assert_raises(RuntimeError) do
         Class.new(LibBin::Structure) { set_always_align(bad) }
       end
@@ -158,8 +167,8 @@ class LibBinRubyFixesTest < Minitest::Test
 
   def test_bitfield_custom_accessor_fallback
     klass = Class.new(LibBin::Bitfield) do
-      self.type = :uint16
-      self.map = { a: 8, b: 8 }
+      type :uint16
+      map a: 8, b: 8
       remove_method :a=, :b
       define_method(:a=) do |v|
         @a = v * 2

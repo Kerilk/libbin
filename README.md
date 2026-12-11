@@ -337,12 +337,13 @@ end
 
 Supported type shorthands in `choice` and `Structure.resolve_type`: `:int8`, `:uint8`, `:int16`/`_le`/`_be`, `:uint16`/`_le`/`_be`, `:int32`/`_le`/`_be`, `:uint32`/`_le`/`_be`, `:int64`/`_le`/`_be`, `:uint64`/`_le`/`_be`, `:float`/`_le`/`_be`, `:double`/`_le`/`_be`, `:half`/`_le`/`_be`, `:pghalf`/`_le`/`_be`, `:string`, `:zstring`, `:utf16`, `:utf16_le`, `:utf16_be`.
 
-### Layout Directives (`skip`, `align_to` / `pad_to`, `stride`)
+### Layout Directives (`skip`, `align_to` / `pad_to`, `always_align`, `stride`)
 
-Declare padding or fixed record sizes without throwaway fields:
+Declare padding, mandatory alignment, or fixed record sizes without throwaway fields:
 
 ```ruby
 class PaddedEntry < LibBin::Structure
+  always_align 8        # always align this structure to an 8-byte boundary when embedded
   uint8  :tag
   skip   3, fill: 0xff  # skip 3 bytes on load (0xff-filled on dump, preserved on convert)
   uint16 :code
@@ -367,25 +368,31 @@ end
 
 ### Bitfield Upgrades (`bit_order: :msb`, per-field `signed:`, strict booleans)
 
-Bitfields support MSB-first console/PowerPC packing, per-field signedness, and strict 1-bit booleans (both `1` and `:bool` decode to `true`/`false`, default to `false` on `.new`, expose `flag?` predicates, and raise `TypeError` on non-boolean assignment; use `[1, :uint]` or `[1, :int]` for numeric 1-bit fields). Inline `bitfield :flags, :uint16, { ... }` and `enum :kind, :uint16, { ... }` declarations are also supported directly on `Structure`:
+Bitfields support MSB-first console/PowerPC packing, per-field signedness, and strict 1-bit booleans (both `1` and `:bool` decode to `true`/`false`, default to `false` on `.new`, expose `flag?` predicates, and raise `TypeError` on non-boolean assignment; use `[1, :uint]` or `[1, :int]` for numeric 1-bit fields). Inline `bitfield :flags, :uint16, { ... }` and `enum :kind, :uint16, { ... }` declarations are also supported directly on `Structure`, and standalone `LibBin::Bitfield` / `LibBin::Enum` subclasses support `type`, `bit_order`, and `map` directly in class bodies:
 
 ```ruby
+class PackedFlags < LibBin::Bitfield
+  type :uint16
+  bit_order :msb
+  map visible: :bool, mode: 3, level: 12
+end
+
 class PackedVertexFlags < LibBin::Structure
   # DEC3N-style 10/10/10 signed normal with 2-bit flag MSB-first
-  bitfield :normal_bits, {
+  bitfield :normal_bits, :uint32, {
     pad: 2,
     z:   { bits: 10, signed: true },
     y:   { bits: 10, signed: true },
     x:   { bits: 10, signed: true }
-  }, size: 32, bit_order: :msb
+  }, bit_order: :msb
 
   # Per-field booleans and mixed signed/unsigned bit slices
-  bitfield :flags, {
+  bitfield :flags, :uint16, {
     visible: :bool,
     lod:     3,
     bias:    { bits: 4, signed: true },
     locked:  { type: :bool }
-  }, size: 16
+  }
 end
 # pkt.flags.visible? => false
 ```
@@ -424,17 +431,18 @@ All `.load`, `.dump`, `.convert`, `.size`, and `.shape` methods (`Structure`, `U
 
 ```ruby
 class Kind < LibBin::Enum
-  self.map = { foo: 1, bar: 2 }
+  type :uint8
+  map foo: 1, bar: 2
 end
 
 class Packet < LibBin::Structure
   endian :little                        # inherited by subclasses & inline struct/union
 
   uint32 :magic, expect: "MAG\x00".b
-  bitfield :flags, {
+  bitfield :flags, :uint16, {
     kind:   [4, Kind],                  # enum-typed bitfield subfield
     active: :bool
-  }, size: 16
+  }
   enum     :mode, :uint16, { fast: 0, safe: 1 } # inline Enum DSL
   bitfield :opts, :uint8,  { flag: 1, tag: 7 }  # inline Bitfield DSL
   uint16 :payload_size

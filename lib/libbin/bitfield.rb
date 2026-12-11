@@ -3,16 +3,28 @@ module LibBin
   # @abstract A parent class that represents a bitfield that is
   # loading integers as an instance of itself.
   # User should inherit this base class.
+  # @example
+  #   class Flags < LibBin::Bitfield
+  #     type :uint16
+  #     bit_order :msb
+  #     map active: :bool, level: 7, mode: 8
+  #   end
   class Bitfield
+    UNSET = Object.new.freeze
+    private_constant :UNSET
+
     class << self
-      # Bitfield's field names and bit specifications
-      attr_reader :map
       # Signedness of the underlying type
       attr_reader :signed
-      # Underlying type
-      attr_reader :type
-      # Bit packing order (:lsb or :msb)
-      attr_reader :bit_order
+
+      # Get or set the bit packing order (+:lsb+ or +:msb+).
+      # @param val [:lsb, :msb] optional order to set
+      # @return [:lsb, :msb, nil, self] current order when called with no arguments, or +self+ when setting
+      def bit_order(val = UNSET)
+        return (defined?(@bit_order) ? @bit_order : nil) if val.equal?(UNSET)
+        self.bit_order = val
+        self
+      end
 
       # Set the bit packing order (:lsb or :msb)
       def bit_order=(order)
@@ -27,6 +39,15 @@ module LibBin
         order
       end
 
+      # Get or set the underlying integer type (Class or scalar Symbol such as +:uint32+).
+      # @param val [Class, Symbol] optional type to set
+      # @return [Class, nil, self] current type when called with no arguments, or +self+ when setting
+      def type(val = UNSET)
+        return (defined?(@type) ? @type : nil) if val.equal?(UNSET)
+        self.type = val
+        self
+      end
+
       # Set the underlying integer type (Class or scalar Symbol such as :uint32).
       def type=(type)
         resolved = Structure.resolve_type(type)
@@ -38,6 +59,16 @@ module LibBin
         @signed = !resolved.name.split('::').last.start_with?("U")
         compile_fast_accessors! if defined?(@map) && @map
         resolved
+      end
+
+      # Get or set the bitfield's field names and bit specs.
+      # Accepts either keyword-style pairs (+map active: :bool, level: 7+) or a Hash (+map({ active: :bool, level: 7 })+).
+      # @param val [Hash] optional bit specifications to set
+      # @return [Hash, nil, self] current parsed map when called with no arguments, or +self+ when setting
+      def map(val = UNSET)
+        return (defined?(@map) ? @map : nil) if val.equal?(UNSET)
+        self.map = val
+        self
       end
 
       # Set the bitfield's field names and bit specs.

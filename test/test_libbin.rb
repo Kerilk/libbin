@@ -809,11 +809,11 @@ class LibBinTest < Minitest::Test
       c.map = {ONE: 1, TWO: 2, FOOR: 4, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
     end
     e2 = Class::new(LibBin::Enum) do
-      self.map = {ONE: 1, TWO: 2}
+      map ONE: 1, TWO: 2
     end
     e3 = Class::new(LibBin::Enum) do
-      self.type = :int8
-      self.map = {ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8}
+      type :int8
+      map ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5, SIX: 6, SEVEN: 7, EIGHT: 8
     end
     e4 = Class::new(LibBin::Enum) do |c|
       c.type = LibBin::Structure::Int16_BE
@@ -903,23 +903,23 @@ class LibBinTest < Minitest::Test
       c.map = { a: 2, b: 3, c: 11 }
     end
     b2 = Class::new(LibBin::Bitfield) do
-      self.type = :int16
-      self.map = { a: 2, b: 3, c: 11 }
+      type :int16
+      map a: 2, b: 3, c: 11
     end
     b3 = Class::new(LibBin::Bitfield) do
-      self.type = LibBin::Structure::Int32
-      self.map = { a: 24 }
+      type LibBin::Structure::Int32
+      map a: 24
     end
     b4 = Class::new(LibBin::Bitfield) do
-      self.map = { a: 24 }
+      map a: 24
     end
     b5 = Class::new(LibBin::Bitfield) do
-      self.type = LibBin::Structure::Int32_BE
-      self.map = { a: 24 }
+      type LibBin::Structure::Int32_BE
+      map a: 24
     end
     b6 = Class::new(LibBin::Bitfield) do
-      self.type = LibBin::Structure::Int32_LE
-      self.map = { a: 24 }
+      type LibBin::Structure::Int32_LE
+      map a: 24
     end
     bitfields = Class::new(LibBin::Structure) do
       field :b1, b1, length: 2

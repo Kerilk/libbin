@@ -2,14 +2,27 @@ module LibBin
 
   # @abstract A parent class representing an enumeration that is loading integers as symbols.
   # User should inherit this base class.
+  # @example
+  #   class Kind < LibBin::Enum
+  #     type :uint16
+  #     map alpha: 1, beta: 2
+  #   end
   class Enum
+    UNSET = Object.new.freeze
+    private_constant :UNSET
+
     class << self
-      # Get the enum map.
-      attr_reader :map
       # Signedness of the underlying type.
       attr_reader :signed
-      # Get the underlying type.
-      attr_reader :type
+
+      # Get or set the underlying integer type (Class or scalar Symbol such as +:uint16+).
+      # @param val [Class, Symbol] optional type to set
+      # @return [Class, nil, self] current type when called with no arguments, or +self+ when setting
+      def type(val = UNSET)
+        return (defined?(@type) ? @type : nil) if val.equal?(UNSET)
+        self.type = val
+        self
+      end
 
       # Set the underlying integer type (Class or scalar Symbol such as :uint16).
       def type=(type)
@@ -26,6 +39,16 @@ module LibBin
       # Get the underlying type size in bytes.
       def type_size
         @type.size
+      end
+
+      # Get or set the enum map.
+      # Accepts either keyword-style pairs (+map alpha: 1, beta: 2+) or a Hash (+map({ alpha: 1, beta: 2 })+).
+      # @param val [Hash{Symbol=>Integer}] optional mapping to set
+      # @return [Hash, nil, self] current map when called with no arguments, or +self+ when setting
+      def map(val = UNSET)
+        return (defined?(@map) ? @map : nil) if val.equal?(UNSET)
+        self.map = val
+        self
       end
 
       # Set the enum map.
