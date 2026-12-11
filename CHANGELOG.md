@@ -10,12 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 - **Uniform keyword-argument signatures**: Standardized `.load`, `.dump`, `.convert`, `.size`, and `.shape` (and `#__load`, `#__dump`, `#__convert`, `#__size`, `#__shape`) across `Structure`, `Union`, `Enum`, `Bitfield`, and scalar types using `endian:` (`:little`/`:big`), `input_endian:`, `output_endian:`, `length:`, `offset:`, `limit:`, `parent:`, `index:`, `previous_offset:`, and `kind:`.
 - **Normalized endianness API**: Removed boolean `LibBin.big`, `LibBin.big=`, and `LibBin.default_big?` in favor of `LibBin.default_endian` (`:little` / `:big`), `LibBin.default_endian=`, and `LibBin.with_endian(:little | :big)`.
-- **Top-level `Enum` and `Bitfield` namespaces & clean setters**: Promoted `LibBin::Enum` and `LibBin::Bitfield` to top-level namespaces (removing `LibBin::Structure::Enum` and `LibBin::Structure::Bitfield`) and removed legacy setter aliases `set_type`, `set_type_size`, `set_map`, and `set_bit_order` in favor of `type=`, `map=`, and `bit_order=`.
+- **Top-level `Enum` and `Bitfield` namespaces & clean DSL/setters**: Promoted `LibBin::Enum` and `LibBin::Bitfield` to top-level namespaces (removing `LibBin::Structure::Enum` and `LibBin::Structure::Bitfield`) and removed legacy setter aliases `set_type`, `set_type_size`, `set_map`, and `set_bit_order` in favor of DSL methods and setters `type`/`type=`, `map`/`map=`, and `bit_order`/`bit_order=` (plus `Structure.always_align`).
 - **Strict boolean 1-bit `Bitfield` entries**: Single-bit fields declared as `1` or `:bool` decode to `true`/`false`, default to `false` on `.new`, expose `flag?` predicates, and raise `TypeError` if assigned/dumped with non-boolean values such as integers (`[1, :uint]` / `[1, :int]` opts into numeric 1-bit fields).
 - **Context-scoped transient state**: Load/dump/convert state (`__input`, `__output`, `__parent`, `__index`, `__position`, `__iterator`, etc.) now lives on the active C `libbin_ctx_t` context stack rather than being permanently allocated or retained on loaded `Structure` instances.
 
 ### Added
-- Declarative inline `Structure.enum` and `Structure.bitfield` DSL helpers (`enum :kind, :uint16, { ... }`, `bitfield :flags, :uint16, { ... }`) and symbol scalar shorthand names on `Enum.type=` / `Bitfield.type=` (`:uint16`, `:int32_le`, etc.).
+- Declarative inline `Structure.enum` and `Structure.bitfield` DSL helpers (`enum :kind, :uint16, { ... }`, `bitfield :flags, :uint16, { ... }`), optional-argument class DSL methods (`type`, `map`, `bit_order`, `always_align`), and symbol scalar shorthand names on `Enum.type` / `Bitfield.type` (`:uint16`, `:int32_le`, etc.).
 - Generalized `offset:` and `limit:` window keywords and native binary `String` input across every `.load` entry point (`Structure`, `Union`, `Enum`, `Bitfield`, and scalars).
 - `length: :eof` support on fixed-width primitives and fixed-size scalar-leaf structures.
 

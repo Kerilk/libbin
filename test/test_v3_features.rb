@@ -63,19 +63,65 @@ class LibBinV3FeaturesTest < Minitest::Test
     end
 
     e = Class.new(LibBin::Enum) do
-      self.type = :uint16
-      self.map = { ALPHA: 10, BETA: 20 }
+      type :uint16
+      map ALPHA: 10, BETA: 20
     end
+    assert_equal(LibBin::UInt16, e.type)
+    assert_equal({ ALPHA: 10, BETA: 20 }, e.map)
     assert_equal(:BETA, e.load([20].pack("v"), endian: :little))
 
     bf = Class.new(LibBin::Bitfield) do
-      self.type = :int32_be
-      self.map = { code: 8, neg: [8, :int], rest: 16 }
+      type :int32_be
+      bit_order :lsb
+      map code: 8, neg: [8, :int], rest: 16
     end
+    assert_equal(LibBin::Int32_BE, bf.type)
+    assert_equal(:lsb, bf.bit_order)
     decoded = bf.load([0x0000ff07].pack("N"), endian: :little)
     assert_equal(7, decoded.code)
     assert_equal(-1, decoded.neg)
     assert_equal(0, decoded.rest)
+
+    # DSL return values, 0-arg getters (including nil when unset), hash form, always_align, and setter forms
+    unset_e = Class.new(LibBin::Enum)
+    assert_nil(unset_e.map)
+    assert_same(unset_e, unset_e.type(:uint8))
+    assert_same(unset_e, unset_e.map({ X: 1, Y: 2 }))
+    assert_equal(LibBin::UInt8, unset_e.type)
+    assert_equal({ X: 1, Y: 2 }, unset_e.map)
+
+    unset_bf = Class.new(LibBin::Bitfield)
+    assert_nil(unset_bf.map)
+    assert_same(unset_bf, unset_bf.type(:uint16))
+    assert_same(unset_bf, unset_bf.bit_order(:msb))
+    assert_same(unset_bf, unset_bf.map({ a: 4, b: 12 }))
+    assert_equal(LibBin::UInt16, unset_bf.type)
+    assert_equal(:msb, unset_bf.bit_order)
+    assert_equal([4, 12], [unset_bf.map[:a][0], unset_bf.map[:b][0]])
+
+    ext_e = Class.new(LibBin::Enum)
+    ext_e.type = :uint16
+    ext_e.map = { P: 5 }
+    assert_equal(LibBin::UInt16, ext_e.type)
+    assert_equal(:P, ext_e.load([5].pack("v"), endian: :little))
+
+    ext_bf = Class.new(LibBin::Bitfield)
+    ext_bf.type = :uint16
+    ext_bf.bit_order = :msb
+    ext_bf.map = { hi: 8, lo: 8 }
+    assert_equal(LibBin::UInt16, ext_bf.type)
+    assert_equal(:msb, ext_bf.bit_order)
+    assert_equal(0x12, ext_bf.load([0x1234].pack("v"), endian: :little).hi)
+
+    aa = Class.new(LibBin::Structure) do
+      uint32 :v, align: true
+      always_align true
+    end
+    assert_equal(4, aa.always_align)
+    assert_same(aa, aa.always_align(16))
+    assert_equal(16, aa.always_align)
+    aa.always_align = 8
+    assert_equal(8, aa.always_align)
 
     %i[set_type set_type_size set_map set_bit_order].each do |removed|
       assert_equal(false, e.respond_to?(removed))
@@ -88,8 +134,8 @@ class LibBinV3FeaturesTest < Minitest::Test
   # ---------------------------------------------------------------------------
   def test_strict_boolean_bitfields_and_numeric_opt_outs
     bf_klass = Class.new(LibBin::Bitfield) do
-      self.type = :uint16
-      self.map = {
+      type :uint16
+      map(
         flag_a: 1,
         flag_b: :bool,
         flag_c: { bits: 1 },
@@ -98,7 +144,7 @@ class LibBinV3FeaturesTest < Minitest::Test
         num_hash: { bits: 1, bool: false },
         num_hs: { bits: 1, signed: true },
         payload: 9
-      }
+      )
     end
 
     fresh = bf_klass.new
@@ -197,12 +243,12 @@ class LibBinV3FeaturesTest < Minitest::Test
       zstring :name, 6
     end
     e_klass = Class.new(LibBin::Enum) do
-      self.type = :uint16
-      self.map = { ONE: 1, TWO: 2 }
+      type :uint16
+      map ONE: 1, TWO: 2
     end
     bf_klass = Class.new(LibBin::Bitfield) do
-      self.type = :uint16
-      self.map = { on: 1, code: 15 }
+      type :uint16
+      map on: 1, code: 15
     end
     u_klass = Class.new(LibBin::Union) do
       uint32 :i
@@ -279,12 +325,12 @@ class LibBinV3FeaturesTest < Minitest::Test
       uint16 :b
     end
     e_klass = Class.new(LibBin::Enum) do
-      self.type = :uint16
-      self.map = { A: 10, B: 20, C: 30 }
+      type :uint16
+      map A: 10, B: 20, C: 30
     end
     bf_klass = Class.new(LibBin::Bitfield) do
-      self.type = :uint16
-      self.map = { on: 1, hi: 15 }
+      type :uint16
+      map on: 1, hi: 15
     end
     u_klass = Class.new(LibBin::Union) do
       uint16 :u
@@ -362,12 +408,12 @@ class LibBinV3FeaturesTest < Minitest::Test
     assert_raises(LibBin::EOFError) { row_klass.load("\x01\x02\x03\x04\x05\x06".b, endian: :little, length: :eof) }
 
     enum_t = Class.new(LibBin::Enum) do
-      self.type = :uint16
-      self.map = { A: 1, B: 2, C: 3 }
+      type :uint16
+      map A: 1, B: 2, C: 3
     end
     bf_t = Class.new(LibBin::Bitfield) do
-      self.type = :uint16
-      self.map = { on: 1, val: 15 }
+      type :uint16
+      map on: 1, val: 15
     end
 
     assert_raises(LibBin::EOFError) { enum_t.load("\x01\x00\x02".b, endian: :little, length: :eof) }

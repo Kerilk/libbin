@@ -84,10 +84,10 @@ class TestV22Features < Minitest::Test
 
   def test_enum_decode_encode_and_enum_bitfields
     color_enum = Class.new(LibBin::Enum) do
-      self.map = { red: 1, green: 2, blue: 3 }
+      map red: 1, green: 2, blue: 3
     end
     signed_enum = Class.new(LibBin::Enum) do
-      self.map = { neg_two: -2, zero: 0, one: 1 }
+      map neg_two: -2, zero: 0, one: 1
     end
 
     assert_equal :green, color_enum.decode(2)
@@ -107,14 +107,14 @@ class TestV22Features < Minitest::Test
 
     # Generic fallback path subclass (custom accessor disables fast compile)
     generic_bf_fallback = Class.new(LibBin::Bitfield) do
-      self.type = :uint16_le
-      self.bit_order = :msb
-      self.map = {
+      type :uint16_le
+      bit_order :msb
+      map(
         color: [3, color_enum],
         flag: :bool,
         mode: { bits: 4, enum: color_enum },
         pad: 8
-      }
+      )
       alias_method :orig_color=, :color=
       def color=(v)
         @hooked = true

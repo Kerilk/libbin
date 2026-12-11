@@ -444,9 +444,9 @@ class LibBinDslErgonomicsTest < Minitest::Test
 
     # __remainder masking in :msb mode keeps low unused bits
     msb_part = Class.new(LibBin::Bitfield) do
-      self.type = :uint16
-      self.bit_order = :msb
-      self.map = { hi: 4, ok: :bool }
+      type :uint16
+      bit_order :msb
+      map hi: 4, ok: :bool
     end
     bf = msb_part.new
     bf.__remainder = 0xffff
@@ -455,9 +455,9 @@ class LibBinDslErgonomicsTest < Minitest::Test
     # Overflow check in :msb mode
     assert_raises(ArgumentError) do
       Class.new(LibBin::Bitfield) do
-        self.type = :uint8
-        self.bit_order = :msb
-        self.map = { a: 5, b: 4 }
+        type :uint8
+        bit_order :msb
+        map a: 5, b: 4
       end
     end
   end
