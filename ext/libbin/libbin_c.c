@@ -793,6 +793,8 @@ static inline VALUE cStructure_restore_context(VALUE self) {
 }
 
 static inline void libbin_unset_frame_state(VALUE self, uint8_t mode, cStructure_state_t *prev_state) {
+  if (NIL_P(self))
+    return;
   struct cStructure_state *data = cStructure_state_ptr(self);
   if (!data) {
     if (prev_state)
@@ -824,6 +826,8 @@ static inline void libbin_unset_frame_state(VALUE self, uint8_t mode, cStructure
 }
 
 static void libbin_print_frame_error(VALUE self, VALUE field) {
+  if (NIL_P(self))
+    return;
   VALUE out = rb_funcall(mLibBin, id_output, 0);
   if (NIL_P(out))
     return;
@@ -857,6 +861,8 @@ static void libbin_attach_error_context(
     uint8_t mode,
     VALUE frame_index)
 {
+  if (NIL_P(self))
+    return;
   if (!rb_obj_is_kind_of(exception, eLibBinError))
     return;
   if (!NIL_P(rb_attr_get(exception, id_ivar_structure)))
@@ -913,10 +919,11 @@ static void libbin_attach_error_context(
 static VALUE libbin_ctx_rescue(VALUE ctx_p, VALUE exception) {
   libbin_ctx_t *ctx = (libbin_ctx_t *)ctx_p;
   while (ctx->frame_depth > 0) {
-    libbin_frame_t f = ctx->frames[--ctx->frame_depth];
+    libbin_frame_t f = ctx->frames[ctx->frame_depth - 1];
     libbin_attach_error_context(exception, f.self, f.field, ctx, f.mode, f.index);
     libbin_print_frame_error(f.self, f.field);
     libbin_unset_frame_state(f.self, f.mode, f.prev_state);
+    ctx->frame_depth--;
   }
   libbin_ctx_sync_to_ruby(ctx);
   rb_exc_raise(exception);
@@ -2516,6 +2523,7 @@ static VALUE cStructure_load_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_big
     ctx->pending_index = Qnil;
     size_t depth = ctx->frame_depth;
     cStructure_state_t *prev = cStructure_state_ptr(self);
+    VALUE pos_val = LL2NUM(libbin_io_tell(&ctx->in_io));
     int use_inline = (depth < LIBBIN_INLINE_STATES);
     cStructure_state_t *st = use_inline ? &ctx->inline_states[depth] : ALLOC(cStructure_state_t);
     cStructure_init_state(st, use_inline ? 0 : 1);
@@ -2523,8 +2531,8 @@ static VALUE cStructure_load_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_big
     st->__input_big = input_big;
     st->__parent = parent;
     st->__index = index;
-    st->__position = LL2NUM(libbin_io_tell(&ctx->in_io));
-    st->__cur_position = st->__position;
+    st->__position = pos_val;
+    st->__cur_position = pos_val;
     st->active_ctx = ctx;
     RTYPEDDATA_DATA(self) = st;
     if (depth < LIBBIN_MAX_FRAMES) {
@@ -2571,6 +2579,7 @@ static VALUE cStructure_dump_fast(VALUE self, libbin_ctx_t *ctx, VALUE output_bi
     ctx->pending_index = Qnil;
     size_t depth = ctx->frame_depth;
     cStructure_state_t *prev = cStructure_state_ptr(self);
+    VALUE pos_val = LL2NUM(libbin_io_tell(&ctx->out_io));
     int use_inline = (depth < LIBBIN_INLINE_STATES);
     cStructure_state_t *st = use_inline ? &ctx->inline_states[depth] : ALLOC(cStructure_state_t);
     cStructure_init_state(st, use_inline ? 0 : 1);
@@ -2578,8 +2587,8 @@ static VALUE cStructure_dump_fast(VALUE self, libbin_ctx_t *ctx, VALUE output_bi
     st->__output_big = output_big;
     st->__parent = parent;
     st->__index = index;
-    st->__position = LL2NUM(libbin_io_tell(&ctx->out_io));
-    st->__cur_position = st->__position;
+    st->__position = pos_val;
+    st->__cur_position = pos_val;
     st->active_ctx = ctx;
     RTYPEDDATA_DATA(self) = st;
     if (depth < LIBBIN_MAX_FRAMES) {
@@ -2628,6 +2637,7 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
     ctx->pending_index = Qnil;
     size_t depth = ctx->frame_depth;
     cStructure_state_t *prev = cStructure_state_ptr(self);
+    VALUE pos_val = LL2NUM(libbin_io_tell(&ctx->in_io));
     int use_inline = (depth < LIBBIN_INLINE_STATES);
     cStructure_state_t *st = use_inline ? &ctx->inline_states[depth] : ALLOC(cStructure_state_t);
     cStructure_init_state(st, use_inline ? 0 : 1);
@@ -2637,8 +2647,8 @@ static VALUE cStructure_convert_fast(VALUE self, libbin_ctx_t *ctx, VALUE input_
     st->__output_big = output_big;
     st->__parent = parent;
     st->__index = index;
-    st->__position = LL2NUM(libbin_io_tell(&ctx->in_io));
-    st->__cur_position = st->__position;
+    st->__position = pos_val;
+    st->__cur_position = pos_val;
     st->active_ctx = ctx;
     RTYPEDDATA_DATA(self) = st;
     if (depth < LIBBIN_MAX_FRAMES) {
